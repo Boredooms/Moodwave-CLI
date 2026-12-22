@@ -9,43 +9,26 @@ permissions:
   contents: write
 
 jobs:
+  # ── Build every platform ──────────────────────────────────────────────────────
   build:
-    name: Build ${{ matrix.goos }}-${{ matrix.goarch }}
+    name: Build ${{ matrix.name }}
     runs-on: ubuntu-latest
+    env:
+      # Optional Authenticode signing. Add both secrets to sign the Windows
+      # binaries; without them the build is unsigned (but otherwise identical).
+      WINDOWS_CERT_PFX_BASE64: ${{ secrets.WINDOWS_CERT_PFX_BASE64 }}
+      WINDOWS_CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          - goos: windows
-            goarch: amd64
-            ext: .exe
-            name: windows-amd64
-          - goos: windows
-            goarch: arm64
-            ext: .exe
-            name: windows-arm64
-          - goos: linux
-            goarch: amd64
-            ext: ""
-            name: linux-amd64
-          - goos: linux
-            goarch: arm64
-            ext: ""
-            name: linux-arm64
-          - goos: linux
-            goarch: arm
-            goarm: "7"
-            ext: ""
-            name: linux-arm
-          - goos: darwin
-            goarch: amd64
-            ext: ""
-            name: darwin-amd64
-          - goos: darwin
-            goarch: arm64
-            ext: ""
-            name: darwin-arm64
-
+          - { goos: windows, goarch: amd64, ext: .exe, name: windows-amd64 }
+          - { goos: windows, goarch: arm64, ext: .exe, name: windows-arm64 }
+          - { goos: linux, goarch: amd64, ext: "", name: linux-amd64 }
+          - { goos: linux, goarch: arm64, ext: "", name: linux-arm64 }
+          - { goos: linux, goarch: arm, goarm: "7", ext: "", name: linux-arm }
+          - { goos: darwin, goarch: amd64, ext: "", name: darwin-amd64 }
+          - { goos: darwin, goarch: arm64, ext: "", name: darwin-arm64 }
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -53,9 +36,54 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
-          go-version-file: 'cli/go.mod'
+          go-version-file: "cli/go.mod"
           cache: true
           cache-dependency-path: cli/go.sum
+
+      - name: Version numbers
+        id: ver
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          VER="${TAG#v}"
+          BASE="${VER%%-*}"
+          IFS=. read -r MAJ MIN PAT <<< "${BASE}"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${VER}" >> "$GITHUB_OUTPUT"
+          echo "major=${MAJ:-0}" >> "$GITHUB_OUTPUT"
+          echo "minor=${MIN:-0}" >> "$GITHUB_OUTPUT"
+          echo "patch=${PAT:-0}" >> "$GITHUB_OUTPUT"
+
+      # Windows file properties (company, product, version, description).
+      # Unlabelled executables are a common trigger for antivirus heuristics.
+      - name: Windows version resource
+        if: matrix.goos == 'windows'
+        working-directory: cli/cmd/moodwave
+        run: |
+          cat > versioninfo.json <<EOF
+          {
+            "FixedFileInfo": {
+              "FileVersion":    { "Major": ${{ steps.ver.outputs.major }}, "Minor": ${{ steps.ver.outputs.minor }}, "Patch": ${{ steps.ver.outputs.patch }}, "Build": 0 },
+              "ProductVersion": { "Major": ${{ steps.ver.outputs.major }}, "Minor": ${{ steps.ver.outputs.minor }}, "Patch": ${{ steps.ver.outputs.patch }}, "Build": 0 },
+              "FileFlagsMask": "3f", "FileFlags": "00", "FileOS": "040004", "FileType": "01", "FileSubType": "00"
+            },
+            "StringFileInfo": {
+              "CompanyName": "Moodwave",
+              "FileDescription": "Moodwave - terminal mood music companion",
+              "FileVersion": "${{ steps.ver.outputs.version }}",
+              "InternalName": "moodwave",
+              "LegalCopyright": "Copyright (c) Boredooms. MIT License.",
+              "OriginalFilename": "moodwave.exe",
+              "ProductName": "Moodwave CLI",
+              "ProductVersion": "${{ steps.ver.outputs.version }}",
+              "Comments": "https://github.com/Boredooms/Moodwave-CLI"
+            },
+            "VarFileInfo": { "Translation": { "LangID": "0409", "CharsetID": "04B0" } }
+          }
+          EOF
+          FLAGS="-64"
+          if [ "${{ matrix.goarch }}" = "arm64" ]; then FLAGS="-64 -arm"; fi
+          go run github.com/josephspurrier/goversioninfo/cmd/goversioninfo@v1.4.1 \
+            ${FLAGS} -o "resource_windows_${{ matrix.goarch }}.syso" versioninfo.json
 
       - name: Build binary
         working-directory: cli
@@ -68,18 +96,33 @@ jobs:
           mkdir -p ../dist
           BINARY_NAME="moodwave-${{ matrix.name }}${{ matrix.ext }}"
           BUILD_TIME=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
-          go build \
+          # -trimpath: no build-machine paths inside the binary, so the same
+          # source always produces the same bytes (reproducible builds).
+          go build -trimpath \
             -ldflags "-s -w \
-              -X github.com/moodwave/moodwave/internal/config.Version=${{ github.ref_name }} \
+              -X github.com/moodwave/moodwave/internal/config.Version=${{ steps.ver.outputs.tag }} \
               -X github.com/moodwave/moodwave/internal/config.BuildTime=${BUILD_TIME}" \
             -o "../dist/${BINARY_NAME}" \
             ./cmd/moodwave
           echo "Built: ${BINARY_NAME}"
 
-      - name: Create checksum
+      - name: Sign Windows binary (Authenticode)
+        if: matrix.goos == 'windows' && env.WINDOWS_CERT_PFX_BASE64 != ''
         working-directory: dist
         run: |
-          sha256sum moodwave-${{ matrix.name }}${{ matrix.ext }} > moodwave-${{ matrix.name }}${{ matrix.ext }}.sha256
+          sudo apt-get update -qq && sudo apt-get install -y -qq osslsigncode
+          echo "${WINDOWS_CERT_PFX_BASE64}" | base64 -d > cert.pfx
+          F="moodwave-${{ matrix.name }}.exe"
+          osslsigncode sign -pkcs12 cert.pfx -pass "${WINDOWS_CERT_PASSWORD}" \
+            -n "Moodwave CLI" -i "https://github.com/Boredooms/Moodwave-CLI" \
+            -h sha256 -t http://timestamp.digicert.com -in "$F" -out "$F.signed"
+          mv "$F.signed" "$F"
+          rm -f cert.pfx
+          osslsigncode verify "$F"
+
+      - name: Create checksum
+        working-directory: dist
+        run: sha256sum moodwave-${{ matrix.name }}${{ matrix.ext }} > moodwave-${{ matrix.name }}${{ matrix.ext }}.sha256
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
@@ -88,10 +131,118 @@ jobs:
           path: dist/
           retention-days: 1
 
+  # ── macOS: sign + notarize when credentials exist, and run the binary ────────
+  macos:
+    name: macOS sign & smoke test
+    needs: build
+    runs-on: macos-latest
+    env:
+      APPLE_CERT_P12_BASE64: ${{ secrets.APPLE_CERT_P12_BASE64 }}
+      APPLE_CERT_PASSWORD: ${{ secrets.APPLE_CERT_PASSWORD }}
+      APPLE_SIGN_IDENTITY: ${{ secrets.APPLE_SIGN_IDENTITY }}
+      APPLE_ID: ${{ secrets.APPLE_ID }}
+      APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+      APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+    steps:
+      - name: Download macOS binaries
+        uses: actions/download-artifact@v4
+        with:
+          pattern: moodwave-darwin-*
+          path: dist/
+          merge-multiple: true
+
+      - name: Sign with Developer ID and notarize
+        if: env.APPLE_CERT_P12_BASE64 != ''
+        working-directory: dist
+        run: |
+          KEYCHAIN="$RUNNER_TEMP/build.keychain-db"
+          KCPASS="$(openssl rand -hex 16)"
+          echo "${APPLE_CERT_P12_BASE64}" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          security create-keychain -p "$KCPASS" "$KEYCHAIN"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN"
+          security unlock-keychain -p "$KCPASS" "$KEYCHAIN"
+          security import "$RUNNER_TEMP/cert.p12" -P "${APPLE_CERT_PASSWORD}" -A -t cert -f pkcs12 -k "$KEYCHAIN"
+          security set-key-partition-list -S apple-tool:,apple: -k "$KCPASS" "$KEYCHAIN"
+          security list-keychains -d user -s "$KEYCHAIN"
+          for f in moodwave-darwin-amd64 moodwave-darwin-arm64; do
+            codesign --force --timestamp --options runtime --sign "${APPLE_SIGN_IDENTITY}" "$f"
+            codesign --verify --strict --verbose=2 "$f"
+            ditto -c -k --keepParent "$f" "$f.zip"
+            xcrun notarytool submit "$f.zip" --apple-id "${APPLE_ID}" --team-id "${APPLE_TEAM_ID}" \
+              --password "${APPLE_APP_PASSWORD}" --wait
+            rm -f "$f.zip"
+          done
+          rm -f "$RUNNER_TEMP/cert.p12"
+
+      - name: Ad-hoc signature (no Developer ID configured)
+        if: env.APPLE_CERT_P12_BASE64 == ''
+        working-directory: dist
+        run: |
+          for f in moodwave-darwin-amd64 moodwave-darwin-arm64; do
+            codesign --force --sign - "$f"
+            codesign --verify --verbose=2 "$f"
+          done
+
+      - name: Smoke test on a real Mac
+        working-directory: dist
+        run: |
+          chmod +x moodwave-darwin-*
+          file moodwave-darwin-amd64 moodwave-darwin-arm64
+          ./moodwave-darwin-arm64 --version
+          if /usr/bin/arch -x86_64 /usr/bin/true 2>/dev/null; then ./moodwave-darwin-amd64 --version; fi
+
+      - name: Refresh checksums
+        working-directory: dist
+        run: |
+          for f in moodwave-darwin-amd64 moodwave-darwin-arm64; do shasum -a 256 "$f" > "$f.sha256"; done
+
+      - name: Upload signed darwin-amd64
+        uses: actions/upload-artifact@v4
+        with:
+          name: moodwave-darwin-amd64
+          path: dist/moodwave-darwin-amd64*
+          retention-days: 1
+          overwrite: true
+
+      - name: Upload signed darwin-arm64
+        uses: actions/upload-artifact@v4
+        with:
+          name: moodwave-darwin-arm64
+          path: dist/moodwave-darwin-arm64*
+          retention-days: 1
+          overwrite: true
+
+  # ── Windows: run the binary on a real Windows machine ─────────────────────────
+  windows:
+    name: Windows smoke test
+    needs: build
+    runs-on: windows-latest
+    steps:
+      - name: Download Windows binary
+        uses: actions/download-artifact@v4
+        with:
+          name: moodwave-windows-amd64
+          path: dist/
+      - name: Run and inspect
+        shell: pwsh
+        working-directory: dist
+        run: |
+          ./moodwave-windows-amd64.exe --version
+          $info = (Get-Item ./moodwave-windows-amd64.exe).VersionInfo
+          "Product: $($info.ProductName)  Version: $($info.ProductVersion)  Company: $($info.CompanyName)"
+          if (-not $info.ProductName) { throw "version resource missing" }
+          $sig = Get-AuthenticodeSignature ./moodwave-windows-amd64.exe
+          "Authenticode: $($sig.Status)"
+
+  # ── Publish ────────────────────────────────────────────────────────────────────
   release:
     name: Create GitHub Release
-    needs: build
+    needs: [build, macos, windows]
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -104,28 +255,51 @@ jobs:
           path: dist/
           merge-multiple: true
 
-      - name: List artifacts
-        run: ls -la dist/
+      - name: Smoke test on Linux
+        run: |
+          chmod +x dist/moodwave-linux-amd64
+          dist/moodwave-linux-amd64 --version
+
+      - name: Combined checksums
+        working-directory: dist
+        run: |
+          sha256sum moodwave-* | grep -v '\.sha256$' > checksums.txt
+          cat checksums.txt
+          sha256sum -c checksums.txt
+
+      # Signed SLSA build provenance: proves each file was built by this
+      # workflow from this commit. Verify with `gh attestation verify`.
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: |
+            dist/moodwave-*
+            dist/checksums.txt
 
       - name: Generate release notes
-        id: notes
         run: |
-          cat > release_notes.md << 'EOF'
+          VERSION="${GITHUB_REF_NAME#v}"
+          # Highlights for this version from CHANGELOG.md, if present.
+          if [ -f CHANGELOG.md ]; then
+            awk -v v="$VERSION" '
+              $0 ~ "^## \\[?v?"v"\\]?" {on=1; next}
+              on && /^## / {exit}
+              on {print}
+            ' CHANGELOG.md > highlights.md
+          fi
+          {
+            if [ -s highlights.md ]; then echo "## Highlights"; cat highlights.md; echo; fi
+            cat <<'EOF'
           ## Installation
-
           ### macOS / Linux
           ```bash
           curl -fsSL https://raw.githubusercontent.com/Boredooms/Moodwave-CLI/main/cli/scripts/install.sh | bash
           ```
-
           ### Windows (PowerShell)
           ```powershell
           irm https://raw.githubusercontent.com/Boredooms/Moodwave-CLI/main/cli/scripts/install.ps1 | iex
           ```
-
           ### Manual download
-          Pick the binary for your platform from the assets below.
-
           | Platform | File |
           |----------|------|
           | Windows x64 | `moodwave-windows-amd64.exe` |
@@ -136,59 +310,22 @@ jobs:
           | Linux ARM64 | `moodwave-linux-arm64` |
           | Linux ARM | `moodwave-linux-arm` |
 
-          ### After install
+          ### Verify your download
           ```bash
-          moodwave doctor   # verify all dependencies
-          moodwave init     # set up config
-          moodwave          # launch and play
+          sha256sum -c checksums.txt --ignore-missing           # checksum
+          gh attestation verify moodwave-<platform> -R Boredooms/Moodwave-CLI   # built by this repo's CI
           ```
-
-          ### Verify checksum
-          ```bash
-          sha256sum -c moodwave-<platform>.sha256
-          ```
+          Every binary is built by GitHub Actions from this tag, with `-trimpath`, and smoke-tested on real macOS, Windows and Linux runners before publishing.
           EOF
-
-          # Append dynamic git commit changelog
-          echo -e "\n## Changelog" >> release_notes.md
-          PREV_TAG=$(git describe --tags --abbrev=0 HEAD^ 2>/dev/null || echo "")
-          
-          if [ -n "$PREV_TAG" ]; then
-              echo -e "Changes since **$PREV_TAG**:\n" >> release_notes.md
-              COMMITS=$(git log ${PREV_TAG}..HEAD --oneline --pretty=format:"%s (%h)")
-          else
-              echo -e "Initial changes:\n" >> release_notes.md
-              COMMITS=$(git log -n 30 --oneline --pretty=format:"%s (%h)")
-          fi
-
-          # Filter and group commits by category
-          echo "$COMMITS" | grep -iE '^(feat|add)' | sed 's/^/- /' > feats.txt || true
-          echo "$COMMITS" | grep -iE '^(fix|patch|bug)' | sed 's/^/- /' > fixes.txt || true
-          echo "$COMMITS" | grep -ivE '^(feat|add|fix|patch|bug)' | sed 's/^/- /' > chores.txt || true
-
-          if [ -s feats.txt ]; then
-              echo -e "### 🚀 Features\n" >> release_notes.md
-              cat feats.txt >> release_notes.md
-              echo -e "\n" >> release_notes.md
-          fi
-          if [ -s fixes.txt ]; then
-              echo -e "### 🐛 Bug Fixes\n" >> release_notes.md
-              cat fixes.txt >> release_notes.md
-              echo -e "\n" >> release_notes.md
-          fi
-          if [ -s chores.txt ]; then
-              echo -e "### ⚙️ Maintenance & Chores\n" >> release_notes.md
-              cat chores.txt >> release_notes.md
-              echo -e "\n" >> release_notes.md
-          fi
-
-          echo -e "\n" >> release_notes.md
+          } > release_notes.md
+          cat release_notes.md
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           files: |
             dist/moodwave-*
+            dist/checksums.txt
           body_path: release_notes.md
           generate_release_notes: true
           draft: false

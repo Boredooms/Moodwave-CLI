@@ -73,6 +73,13 @@ func SearchCmd(query string, intent SearchIntent) tea.Cmd {
 
 // ResolveAndPlayCmd resolves a YouTube track and starts playback.
 func ResolveAndPlayCmd(candidate *recommender.Candidate, backend string) tea.Cmd {
+	return ResolveAndPlayAtCmd(candidate, backend, 0)
+}
+
+// ResolveAndPlayAtCmd is ResolveAndPlayCmd starting offset into the track.
+// It reuses an already resolved stream link, so a seek does not need to ask
+// YouTube again.
+func ResolveAndPlayAtCmd(candidate *recommender.Candidate, backend string, offset time.Duration) tea.Cmd {
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 		defer cancel()
@@ -137,11 +144,12 @@ func ResolveAndPlayCmd(candidate *recommender.Candidate, backend string) tea.Cmd
 			return PlaybackErrorMsg{Err: fmt.Errorf("no audio backend: %w\nInstall ffmpeg: https://ffmpeg.org/download.html", err)}
 		}
 
-		if err := controller.Play(context.Background(), streamURL, title, artist); err != nil {
+		if err := controller.PlayAt(context.Background(), streamURL, title, artist, offset.Seconds()); err != nil {
 			return PlaybackErrorMsg{Err: fmt.Errorf("playback failed: %w", err)}
 		}
 
 		return PlaybackStartedMsg{
+			Offset:     offset,
 			Controller: controller,
 			Backend:    controller.BackendName(),
 		}

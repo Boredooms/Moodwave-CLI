@@ -34,9 +34,54 @@ interface ReleaseItem {
     themes: number;
     visualizers: number;
   };
+  /** Optional screenshots shown when the release is expanded. */
+  images?: { src: string; alt: string; caption: string }[];
 }
 
 const staticReleases: ReleaseItem[] = [
+  {
+    version: "v2.1.0",
+    date: "December 22, 2026",
+    title: "The Art Update — Full-Terminal Album Art, 17 Animated Scenes & Mouse Control",
+    summary: "The player now fills the whole terminal with the song's album art or an animated scene, under a glass playback panel you can drive with the keyboard or the mouse. Six drawing styles, seeking, themes that restyle everything, and a round of playback fixes.",
+    githubUrl: "https://github.com/Boredooms/Moodwave-CLI/releases/tag/v2.1.0",
+    features: [
+      "Full-Screen Player: album art or a scene fills the terminal edge to edge, with a frosted-glass panel holding the title, artist, a clickable progress slider and labelled buttons (Play/Pause, Next, Loop, Queue, Playlist, Scene, Style, Album art, Hide).",
+      "Album Art: every YouTube track's cover is downloaded in the background and drawn across the terminal; tracks without a cover get a generated one.",
+      "17 Animated Scenes from the MIT-licensed ascii-magic-art library (Fuji Dawn Lake, Campfire Under Stars, Moonlit Mausoleum, Sea Torii Sunset and more), matched to your mood, with cross-faded loops and interpolated frames.",
+      "Six Drawing Styles: Photo, Dots (halftone), Braille, CRT, ASCII and Duotone. Auto uses Photo for covers and Dots for scenes. Press M or click Style.",
+      "Mouse Everywhere: hover highlights, click to select or play, click the progress bar to seek with a time tooltip, the wheel switches visuals, right-click goes back, clicking the art pauses.",
+      "Seeking with ← / → (10 seconds) or the progress bar.",
+      "New Landing Screen: animated gradient logo, a visual picker (‹ scene ›, style, album art) and a now-playing line with Tab to return to the player.",
+      "Themes Restyle Everything: panels, buttons, chips, sliders, text and the Duotone style follow the active theme.",
+      "Automatic Updates: new Moodwave releases install in the background on launch, only after the download's SHA-256 checksum matches the published one; yt-dlp is refreshed when it is over 14 days old. Opt out with \"auto_update\": false or MOODWAVE_NO_AUTO_UPDATE=1.",
+      "Self-Repairing Doctor: moodwave doctor now shows yt-dlp's version and age, checks for a newer Moodwave, and automatically installs missing helpers and updates yt-dlp and Moodwave (--no-fix to only report).",
+      "New Website Pages: /player (screenshots and every control), /scenes (all 17 scenes) and /troubleshooting.",
+    ],
+    fixes: [
+      "Songs that would not play: the bundled yt-dlp is refreshed automatically when it is over 14 days old or extraction fails — a stale yt-dlp was the main cause of 403 stream errors.",
+      "A failed stream download is now treated as an error and retried with a freshly resolved link instead of silently skipping to the next track.",
+      "Rows containing two-cell symbols (☰) no longer lose their last cell at the right edge, and panel borders stay aligned on terminals that draw symbols at a different width.",
+      "Player buttons keep readable labels on narrow terminals instead of collapsing to bare icons.",
+    ],
+    performance: [
+      "YouTube audio downloads in ~9 MB ranges, the way yt-dlp does, avoiding throttled or rejected requests.",
+      "Each frame is serialised as raw 24-bit ANSI with colour-run coalescing: ~10–20 KB per full-terminal frame, under 2.5 ms to render.",
+      "Release builds use -trimpath, carry Windows version information, are smoke-tested on real macOS, Windows and Linux machines, and ship with checksums.txt and signed SLSA build provenance.",
+    ],
+    metrics: {
+      binarySize: "9.7 MB",
+      scanLatency: "0.3 ms",
+      themes: 7,
+      visualizers: 17
+    },
+    images: [
+      { src: "/screenshots/player-photo.svg", alt: "Album art filling the terminal under the glass playback panel", caption: "Now Playing · album art · Photo style" },
+      { src: "/screenshots/player-scene-dots.svg", alt: "Campfire Under Stars scene drawn as halftone dots", caption: "Scene · Campfire Under Stars · Dots style" },
+      { src: "/screenshots/player-crt.svg", alt: "CRT style with scanlines and RGB fringing", caption: "CRT style" },
+      { src: "/screenshots/home.svg", alt: "Landing screen with gradient logo and visual picker", caption: "Landing screen" },
+    ]
+  },
   {
     version: "v2.0.0",
     date: "August 03, 2026",
@@ -241,7 +286,7 @@ export default function Changelog() {
   const [activeMetricTab, setActiveMetricTab] = useState<"size" | "speed" | "themes">("speed");
   const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
   const [expandedCards, setExpandedCards] = useState<Record<string, boolean>>({
-    "v2.0.0": true,
+    "v2.1.0": true,
     "v1.0.5": false,
     "v1.0.4": false,
     "v1.0.2": false,
@@ -394,7 +439,7 @@ export default function Changelog() {
     setExpandedCards(prev => ({ ...prev, [ver]: !prev[ver] }));
   };
 
-  const latestVersion = releases[0]?.version || "v2.0.0";
+  const latestVersion = releases[0]?.version || "v2.1.0";
 
   return (
     <div style={{ background: "#080808", minHeight: "100vh", color: "#ffffff", paddingBottom: "100px", position: "relative" }}>
@@ -451,7 +496,7 @@ export default function Changelog() {
             <div className="flex flex-col md:flex-row items-start md:items-center justify-between gap-6 mb-8 relative z-10">
               <div>
                 <span className="font-mono text-xs text-[#444] uppercase tracking-widest block mb-1">Interactive Dashboard</span>
-                <h3 className="font-mono font-medium text-white text-lg">Codebase Evolution Over Time</h3>
+                <h2 className="font-mono font-medium text-white text-lg">Codebase Evolution Over Time</h2>
               </div>
               <div className="flex bg-white/[0.03] p-1 rounded-lg border border-white/[0.05] w-full md:w-auto">
                 {(["speed", "size", "themes"] as const).map(tab => (
@@ -715,6 +760,21 @@ export default function Changelog() {
                             {release.version === "v1.0.4" && <FireplaceSimulator />}
                             {release.version === "v1.0.2" && <ConsoleMenuSimulator />}
                             {release.version === "v1.0.0" && <AudioEqualizerSimulator />}
+
+                            {/* Release screenshots */}
+                            {release.images && release.images.length > 0 && (
+                              <div className="grid sm:grid-cols-2 gap-4">
+                                {release.images.map((img) => (
+                                  <figure key={img.src} className="m-0 rounded-lg overflow-hidden border border-white/[0.06] bg-[#0b0c10]">
+                                    {/* eslint-disable-next-line @next/next/no-img-element */}
+                                    <img src={img.src} alt={img.alt} loading="lazy" decoding="async" className="block w-full h-auto" />
+                                    <figcaption className="px-4 py-2.5 font-mono text-[0.7rem] text-[#666] border-t border-white/[0.05]">
+                                      {img.caption}
+                                    </figcaption>
+                                  </figure>
+                                ))}
+                              </div>
+                            )}
 
                             {/* Detailed Updates */}
                             <div className="grid md:grid-cols-2 gap-8 pt-4">

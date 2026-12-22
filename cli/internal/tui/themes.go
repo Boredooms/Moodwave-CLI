@@ -144,6 +144,7 @@ func ApplyTheme(t Theme) {
 	ColorWarm = t.Warm
 	ColorSuccess = t.Success
 	ColorError = t.Error
+	syncStageColors() // the stage UI derives its colours from the theme
 }
 
 // CycleTheme advances to the next theme and applies it.

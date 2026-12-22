@@ -3,7 +3,7 @@ import type { Metadata } from "next";
 export const metadata: Metadata = {
   title: "Changelog — Version History, Timeline & Metrics",
   description:
-    "Follow the evolution of Moodwave CLI across releases: Bubble Tea rebuild, live terminal visualizers, audio state machine, and scan performance metrics.",
+    "Every Moodwave CLI release: v2.1.0 full-terminal album art, 17 animated scenes and auto-updates, the v2.0 Bubble Tea rebuild, and earlier versions.",
   alternates: {
     canonical: "https://www.moodwave-cli.xyz/changelog",
   },

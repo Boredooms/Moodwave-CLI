@@ -2,15 +2,13 @@ package tui
 
 import (
 	"fmt"
-	"math"
 	"strings"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
-	"github.com/moodwave/moodwave/internal/config"
 	"github.com/moodwave/moodwave/internal/playback"
 	"github.com/moodwave/moodwave/internal/recommender"
+	"github.com/moodwave/moodwave/internal/sources"
 	"github.com/moodwave/moodwave/internal/updater"
 )
 
@@ -87,9 +85,23 @@ type Model struct {
 	Personal PersonalPlaylist
 	Backend  string
 
-	// Visual
-	VisualMode string
 	RepeatMode string // "off", "one", "all"
+	// Art is the album-art state (cover image + resample caches) shared by
+	// pointer between Model copies. Immersive hides all text chrome on the
+	// Now Playing screen so the art canvas gets every row but three.
+	Art       *ArtState
+	Immersive bool
+	// Hits records the clickable regions of the last frame (mouse support).
+	Hits *uiHits
+	// Scene selects the animated backdrop: "" = automatic (album art when the
+	// track has a cover, otherwise the mood's scene), "off" = album art only,
+	// "auto" = the scene for the detected mood, or a scene slug. SceneStyle is
+	// the art style scenes are drawn in (halftone dots by default).
+	Scene  string
+	Scenes *SceneState
+	// Style is the art style the visual is drawn in: "" = automatic (Photo for
+	// album covers, Dots for scenes) or one of the keys from ArtModeKeys.
+	Style string
 
 	// Search input
 	SearchInput string
@@ -135,6 +147,7 @@ type Model struct {
 	UpdateRelease        *updater.Release
 	UpdateInProgress     bool
 	UpdateErr            string
+	UpdateApplied        string // version installed during this session
 
 	// Callbacks — the host app sets these to wire up actual logic
 	OnAction func(action string, args string)
@@ -163,7 +176,9 @@ func NewModel() Model {
 			{Label: "Exit", Icon: "□", Desc: "Quit Moodwave"},
 		},
 		MenuCursor: 0,
-		VisualMode: "spectrum",
+		Art:        NewArtState(),
+		Hits:       &uiHits{},
+		Scenes:     NewSceneState(),
 		PQ:         NewPlaybackQueue(),
 		Personal:   NewPersonalPlaylist(),
 	}
@@ -174,7 +189,23 @@ func NewModel() Model {
 // anything else in the app — it never blocks startup, and a failure or
 // slow network just means the banner never appears, nothing else changes.
 func (m Model) Init() tea.Cmd {
-	return tea.Batch(tickCmd(), tea.WindowSize(), UpdateCheckCmd())
+	return tea.Batch(tickCmd(), tea.WindowSize(), UpdateCheckCmd(), refreshHelpersCmd())
+}
+
+// AutoUpdateEnabled makes the TUI install a newer Moodwave release by itself
+// (in the background, checksum-verified) as soon as the launch-time check
+// finds one. The host sets it from the config's auto_update option.
+var AutoUpdateEnabled = false
+
+// refreshHelpersCmd refreshes Moodwave's own yt-dlp copy in the background
+// when it is stale, so the first song already uses a current resolver.
+func refreshHelpersCmd() tea.Cmd {
+	return func() tea.Msg {
+		if AutoUpdateEnabled {
+			sources.RefreshYtDlpInBackground()
+		}
+		return nil
+	}
 }
 
 func tickCmd() tea.Cmd {
@@ -193,6 +224,10 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case tickMsg:
 		m.Frame++
+		// Album art: make sure the current track has a cover (generated at
+		// once, real download started once per track). Runs on every tick so
+		// it covers every code path that changes the current track.
+		artCmd := tea.Batch(m.syncArt(), m.Scenes.Need(m.activeScene()))
 		// Update elapsed time in real-time during playback (excluding paused time)
 		if m.IsPlaying && !m.PlayStarted.IsZero() {
 			m.Elapsed = time.Since(m.PlayStarted) - m.PausedTotal
@@ -204,12 +239,23 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				status := m.Controller.Status()
 				if status.State == playback.StatePlaying {
 					if cmd := m.resolveOutcome(outcomeEnded, nil); cmd != nil {
-						return m, tea.Batch(cmd, tickCmd())
+						return m, tea.Batch(cmd, artCmd, tickCmd())
 					}
 				}
 			}
 		}
-		return m, tickCmd()
+		return m, tea.Batch(artCmd, tickCmd())
+
+	case SceneLoadedMsg:
+		m.Scenes.Store(msg)
+		return m, nil
+
+	case ArtLoadedMsg:
+		// A failed download just keeps the generated cover; never surfaced.
+		if msg.Err == nil && msg.Img != nil {
+			m.Art.SetReal(msg.TrackID, msg.Img, m.Frame)
+		}
+		return m, nil
 
 	case statusClearMsg:
 		m.StatusMsg = ""
@@ -280,8 +326,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.IsResolving = false // resolution complete, playback started
 		m.ResolveRetried = false // re-arm the one-shot retry budget for this new track
 		m.ConsecutiveFailures = 0 // a successful start clears the failure streak
-		m.PlayStarted = time.Now()
-		m.Elapsed = 0
+		m.PlayStarted = time.Now().Add(-msg.Offset) // a seek starts mid-track
+		m.Elapsed = msg.Offset
 		m.PausedAt = time.Time{}
 		m.PausedTotal = 0
 		m.StatusMsg = ""
@@ -343,6 +389,14 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.IsPlaying = false
 			return m, nil
 		}
+		// "Ended" is only a normal end when the track actually played. A
+		// player that died at once, reported an error, or stopped long
+		// before the known duration is a failed start: treat it as an
+		// error so it is retried with a fresh stream link instead of
+		// silently skipping to the next song.
+		if reason := m.earlyEndReason(); reason != nil {
+			return m, m.resolveOutcome(outcomeErrored, reason)
+		}
 		return m, m.resolveOutcome(outcomeEnded, nil)
 
 	case ScanResultMsg:
@@ -391,6 +445,13 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.UpdateCurrentVersion = msg.CurrentVersion
 		m.UpdateLatestVersion = msg.LatestVersion
 		m.UpdateRelease = msg.Release
+		// Automatic update: install the new release in the background right
+		// away. Playback is unaffected; the new version starts next launch.
+		if msg.Available && AutoUpdateEnabled && !m.UpdateInProgress && msg.Release != nil {
+			m.UpdateInProgress = true
+			m.StatusMsg = fmt.Sprintf("Updating Moodwave to v%s in the background…", msg.LatestVersion)
+			return m, UpdateApplyCmd(msg.Release)
+		}
 		// Only speak up if this check was user-initiated from the menu;
 		// the automatic launch-time check stays quiet and just updates
 		// the status line.
@@ -412,11 +473,15 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, tea.Tick(4*time.Second, func(t time.Time) tea.Msg { return statusClearMsg{} })
 		}
 		m.UpdateAvailable = false
+		m.UpdateApplied = msg.NewVersion
 		m.StatusMsg = fmt.Sprintf("Updated to %s — restart moodwave to use it", msg.NewVersion)
-		return m, nil
+		return m, tea.Tick(6*time.Second, func(t time.Time) tea.Msg { return statusClearMsg{} })
 
 	case tea.KeyMsg:
 		return m.handleKey(msg)
+
+	case tea.MouseMsg:
+		return m.handleMouse(msg)
 	}
 	return m, nil
 }
@@ -429,6 +494,12 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "ctrl+c":
 		m.Quitting = true
 		return m, tea.Quit
+	case "tab":
+		// Jump back to the player from any screen while a track is loaded.
+		if m.CurrentView != ViewSearchInput && m.CurrentView != ViewPlaying && m.hasTrack() {
+			m.CurrentView = ViewPlaying
+			return m, nil
+		}
 	}
 
 	switch m.CurrentView {
@@ -471,7 +542,20 @@ func (m Model) handleHomeKey(key string) (tea.Model, tea.Cmd) {
 			m.MenuCursor = 0
 		}
 	case "v":
-		m.cycleVisual()
+		m.cycleScene()
+		return m, tea.Tick(2*time.Second, func(t time.Time) tea.Msg { return statusClearMsg{} })
+	case "S":
+		m.cycleSceneBy(-1)
+		return m, tea.Tick(2*time.Second, func(t time.Time) tea.Msg { return statusClearMsg{} })
+	case "a":
+		m.showAlbumArt()
+		return m, tea.Tick(2*time.Second, func(t time.Time) tea.Msg { return statusClearMsg{} })
+	case "m":
+		m.cycleStyleBy(1)
+		return m, tea.Tick(2*time.Second, func(t time.Time) tea.Msg { return statusClearMsg{} })
+	case "M":
+		m.cycleStyleBy(-1)
+		return m, tea.Tick(2*time.Second, func(t time.Time) tea.Msg { return statusClearMsg{} })
 	case "t":
 		m.CurrentView = ViewThemeSelect
 		return m, nil
@@ -490,22 +574,29 @@ func (m Model) handleHomeKey(key string) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-func (m *Model) cycleVisual() {
-	modes := []string{
-		"spectrum", "fire", "matrix", "rain", "plasma",
-		"aurora", "snow", "fireflies", "lava", "dna",
-		"campfire", "smoke", "ripple", "lightning", "spiral",
-		"petals", "galaxy", "zen", "heartbeat", "pendulum",
-		"city", "ocean", "starfield", "pulse",
+// currentArt identifies the track the art canvas should show.
+func (m Model) currentArt() (id, thumb, title, artist string) {
+	if c := m.PQ.Current(); c != nil {
+		return artIdentity(c)
 	}
-	current := 0
-	for i, mode := range modes {
-		if mode == m.VisualMode {
-			current = i
-			break
-		}
+	return "", "", "", ""
+}
+
+// syncArt keeps the art state in step with the current track. It returns a
+// download command the first time a given track is seen, otherwise nil.
+func (m Model) syncArt() tea.Cmd {
+	if m.Art == nil || !(m.CurrentView == ViewPlaying || m.IsPlaying || m.IsResolving) {
+		return nil
 	}
-	m.VisualMode = modes[(current+1)%len(modes)]
+	id, thumb, title, artist := m.currentArt()
+	if id == "" {
+		return nil
+	}
+	m.Art.Ensure(id, title, artist, m.Frame)
+	if m.Art.NeedsFetch(id) {
+		return FetchArtCmd(id, thumb)
+	}
+	return nil
 }
 
 func (m Model) handleMenuSelect() (tea.Model, tea.Cmd) {
@@ -680,6 +771,9 @@ func (m Model) handlePlayingKey(key string) (tea.Model, tea.Cmd) {
 		m.Quitting = true
 		return m, tea.Quit
 	case "esc":
+		// Back to the menu; the music keeps playing (Tab returns here).
+		m.CurrentView = ViewHome
+	case "x":
 		// Stop playback and go back to search results if available, else home
 		if m.Controller != nil {
 			m.Controller.Stop()
@@ -718,8 +812,32 @@ func (m Model) handlePlayingKey(key string) (tea.Model, tea.Cmd) {
 		}
 		m.StatusMsg = "Next track..."
 		return m, cmd
-	case "v":
-		m.cycleVisual()
+	case "v", "s":
+		// Next visual: album art -> mood scene -> every scene -> album art.
+		m.cycleScene()
+		return m, tea.Tick(2*time.Second, func(t time.Time) tea.Msg { return statusClearMsg{} })
+	case "S":
+		// Previous visual.
+		m.cycleSceneBy(-1)
+		return m, tea.Tick(2*time.Second, func(t time.Time) tea.Msg { return statusClearMsg{} })
+	case "a":
+		// Back to this song's album art.
+		m.showAlbumArt()
+		return m, tea.Tick(2*time.Second, func(t time.Time) tea.Msg { return statusClearMsg{} })
+	case "m":
+		m.cycleStyleBy(1)
+		return m, tea.Tick(2*time.Second, func(t time.Time) tea.Msg { return statusClearMsg{} })
+	case "M":
+		m.cycleStyleBy(-1)
+		return m, tea.Tick(2*time.Second, func(t time.Time) tea.Msg { return statusClearMsg{} })
+	case "left", "h":
+		return m, m.seekBy(-10 * time.Second)
+	case "right":
+		return m, m.seekBy(10 * time.Second)
+	case "f":
+		// Immersive: hide header/status/hints so the art canvas fills the
+		// whole terminal.
+		m.Immersive = !m.Immersive
 	case "t":
 		m.CurrentView = ViewThemeSelect
 		return m, nil
@@ -911,842 +1029,6 @@ func (m Model) handleThemeKey(key string) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// View rendering
-// ─────────────────────────────────────────────────────────────────────────────
-
-func (m Model) View() string {
-	if m.Quitting {
-		return ""
-	}
-	if m.Width == 0 {
-		return "Loading..."
-	}
-
-	switch m.CurrentView {
-	case ViewHome:
-		return m.viewHome()
-	case ViewPlaying:
-		return m.viewPlaying()
-	case ViewSearchInput:
-		return m.viewSearchInput()
-	case ViewSearchResults:
-		return m.viewSearchResults()
-	case ViewPlaylist:
-		return m.viewPlaylist()
-	case ViewPersonalPlaylist:
-		return m.viewPersonalPlaylist()
-	case ViewThemeSelect:
-		return m.viewThemeSelect()
-	case ViewScanning:
-		return m.viewScanning()
-	default:
-		return m.viewHome()
-	}
-}
-
-func (m Model) viewHome() string {
-	var sections []string
-
-	moodColor := ColorHighlight
-	if m.MoodLabel != "" {
-		moodColor = MoodColor(m.MoodLabel)
-	}
-
-	// Banner — always uses theme highlight color
-	sections = append(sections, RenderBanner(m.Width, ColorHighlight))
-	sections = append(sections, "")
-
-	// Version + update status line. This is always rendered so the update
-	// check is never invisible: when a newer release exists it's a bright
-	// call-to-action, and when it doesn't the user still gets explicit
-	// confirmation that the check ran and they're current.
-	sections = append(sections, lipgloss.PlaceHorizontal(m.Width, lipgloss.Center, m.renderUpdateStatus()))
-	sections = append(sections, "")
-
-	// Menu panel
-	menuPanel := m.renderMenu(moodColor)
-	sections = append(sections, lipgloss.PlaceHorizontal(m.Width, lipgloss.Center, menuPanel))
-	sections = append(sections, "")
-
-	// Pixel pet animation
-	sections = append(sections, "")
-	sections = append(sections, RenderPixelPet(m.Width, m.Frame))
-
-	// Status msg
-	if m.StatusMsg != "" {
-		sections = append(sections, "")
-		msg := lipgloss.NewStyle().Foreground(ColorHighlight).Render("  " + m.StatusMsg)
-		sections = append(sections, msg)
-	}
-
-	// Hints
-	sections = append(sections, "")
-	sections = append(sections, lipgloss.PlaceHorizontal(m.Width, lipgloss.Center, m.renderHints()))
-
-	// Fill + status bar
-	content := strings.Join(sections, "\n")
-	content = m.fillAndStatusBar(content)
-	return content
-}
-
-func (m Model) viewPlaying() string {
-	var sections []string
-	palette := GetPaletteForMood(m.MoodLabel)
-
-	// Header
-	moodStr := ""
-	if m.MoodLabel != "" {
-		moodStr = fmt.Sprintf(" · %s %s", m.MoodEmoji, m.MoodLabel)
-	}
-	state := "▶ Playing"
-	if !m.IsPlaying {
-		state = "⏸ Paused"
-	}
-	header := lipgloss.NewStyle().Foreground(ColorHighlight).Bold(true).
-		Render(fmt.Sprintf("  %s%s", state, moodStr))
-	sections = append(sections, header)
-	sections = append(sections, "")
-
-	// Track info
-	title := m.TrackTitle
-	if title == "" {
-		title = "Waiting for track..."
-	}
-	artist := m.TrackArtist
-	titleStyle := lipgloss.NewStyle().Foreground(ColorFg).Bold(true)
-	artistStyle := lipgloss.NewStyle().Foreground(ColorDim)
-	trackPanel := lipgloss.NewStyle().
-		Border(lipgloss.RoundedBorder()).
-		BorderForeground(ColorBorder).
-		Padding(0, 2).Width(m.Width - 6).
-		Render(titleStyle.Render(title) + "\n" + artistStyle.Render(artist))
-	sections = append(sections, trackPanel)
-	sections = append(sections, "")
-
-	// Visualizer — FULL WIDTH, dynamically sized based on terminal
-	visWidth := m.Width - 2
-	if visWidth < 20 {
-		visWidth = 20
-	}
-	// Reserve space for: header(2) + track(4) + progress(1) + status(2) + hints(2) + statusbar(1) = ~12 lines
-	visHeight := m.Height - 12
-	if visHeight > 22 {
-		visHeight = 22
-	}
-	if visHeight < 6 {
-		visHeight = 6
-	}
-
-	var vis string
-	switch m.VisualMode {
-	case "fire":
-		vis = RenderDoomFire(visWidth, visHeight, m.Frame)
-	case "matrix":
-		vis = RenderMatrix(visWidth, visHeight, m.Frame)
-	case "rain":
-		vis = RenderRain(visWidth, visHeight, m.Frame)
-	case "plasma":
-		vis = RenderPlasma(visWidth, visHeight, m.Frame)
-	case "aurora":
-		vis = RenderAurora(visWidth, visHeight, m.Frame)
-	case "snow":
-		vis = RenderSnow(visWidth, visHeight, m.Frame)
-	case "fireflies":
-		vis = RenderFireflies(visWidth, visHeight, m.Frame)
-	case "lava":
-		vis = RenderLava(visWidth, visHeight, m.Frame)
-	case "dna":
-		vis = RenderDNA(visWidth, visHeight, m.Frame)
-	case "campfire":
-		vis = RenderDoomFire(visWidth, visHeight, m.Frame) // reuse doom fire
-	case "smoke":
-		vis = RenderSmoke(visWidth, visHeight, m.Frame)
-	case "ripple":
-		vis = RenderRipple(visWidth, visHeight, m.Frame)
-	case "lightning":
-		vis = RenderLightning(visWidth, visHeight, m.Frame)
-	case "spiral":
-		vis = RenderSpiral(visWidth, visHeight, m.Frame)
-	case "petals":
-		vis = RenderPetals(visWidth, visHeight, m.Frame)
-	case "galaxy":
-		vis = RenderStarfield(visWidth, visHeight, m.Frame) // reuse starfield
-	case "zen":
-		vis = RenderOceanWaves(visWidth, visHeight, m.Frame) // reuse ocean
-	case "heartbeat":
-		vis = RenderHeartbeat(visWidth, visHeight, m.Frame)
-	case "pendulum":
-		vis = RenderPendulum(visWidth, visHeight, m.Frame)
-	case "city":
-		vis = RenderCityNight(visWidth, visHeight, m.Frame)
-	case "ocean":
-		vis = RenderOceanWaves(visWidth, visHeight, m.Frame)
-	case "starfield":
-		vis = RenderStarfield(visWidth, visHeight, m.Frame)
-	case "pulse":
-		vis = RenderFullVisualizer(visWidth, visHeight, m.Frame, 0.9, AuroraPalette)
-	default: // "spectrum"
-		vis = RenderFullSpectrumBars(visWidth, visHeight, m.Frame, 0.85, palette)
-	}
-	sections = append(sections, vis)
-	sections = append(sections, "")
-
-	// Progress bar
-	sections = append(sections, lipgloss.PlaceHorizontal(m.Width, lipgloss.Center, m.renderProgress()))
-
-	// Status
-	if m.StatusMsg != "" {
-		sections = append(sections, "")
-		msg := lipgloss.NewStyle().Foreground(ColorHighlight).Render("  " + m.StatusMsg)
-		sections = append(sections, msg)
-	}
-
-	// Controls
-	sections = append(sections, "")
-	sections = append(sections, lipgloss.PlaceHorizontal(m.Width, lipgloss.Center, m.renderPlayingHints()))
-
-	content := strings.Join(sections, "\n")
-	content = m.fillAndStatusBar(content)
-	return content
-}
-
-func (m Model) viewSearchInput() string {
-	var sections []string
-
-	// Header
-	header := lipgloss.NewStyle().Foreground(ColorHighlight).Bold(true).
-		Render("  ◉ YouTube Search")
-	sections = append(sections, "")
-	sections = append(sections, header)
-	sections = append(sections, "")
-
-	// Input box
-	prompt := lipgloss.NewStyle().Foreground(ColorDim).Render("  Search: ")
-	cursor := lipgloss.NewStyle().Foreground(ColorHighlight).Bold(true).Render("█")
-	inputText := lipgloss.NewStyle().Foreground(ColorFg).Render(m.SearchInput)
-
-	inputLine := prompt + inputText + cursor
-
-	inputPanel := lipgloss.NewStyle().
-		Border(lipgloss.RoundedBorder()).
-		BorderForeground(ColorHighlight).
-		Padding(1, 2).Width(m.Width - 10).
-		Render(inputLine)
-	sections = append(sections, lipgloss.PlaceHorizontal(m.Width, lipgloss.Center, inputPanel))
-	sections = append(sections, "")
-
-	// Pixel pet
-	sections = append(sections, RenderPixelPet(m.Width, m.Frame))
-	sections = append(sections, "")
-
-	// Hints
-	keyStyle := lipgloss.NewStyle().Foreground(ColorHighlight).Bold(true)
-	descStyle := lipgloss.NewStyle().Foreground(ColorDim)
-	hints := keyStyle.Render("[Enter]") + descStyle.Render(" Search & Play") +
-		"  ·  " + keyStyle.Render("[Esc]") + descStyle.Render(" Back")
-	sections = append(sections, lipgloss.PlaceHorizontal(m.Width, lipgloss.Center, hints))
-
-	content := strings.Join(sections, "\n")
-	content = m.fillAndStatusBar(content)
-	return content
-}
-
-func (m Model) viewSearchResults() string {
-	var sections []string
-
-	header := lipgloss.NewStyle().Foreground(ColorHighlight).Bold(true).
-		Render("  ◉ Search Results — Select a track")
-	sections = append(sections, "")
-	sections = append(sections, header)
-	sections = append(sections, "")
-
-	// Results list
-	var items []string
-	maxShow := 8
-	if len(m.SearchResults) < maxShow {
-		maxShow = len(m.SearchResults)
-	}
-
-	activeStyle := lipgloss.NewStyle().Foreground(ColorHighlight).Bold(true)
-	normalStyle := lipgloss.NewStyle().Foreground(ColorFg)
-	dimStyle := lipgloss.NewStyle().Foreground(ColorDim)
-	cursorStyle := lipgloss.NewStyle().Foreground(ColorHighlight).Bold(true)
-
-	for i := 0; i < maxShow; i++ {
-		num := dimStyle.Render(fmt.Sprintf("%d.", i+1))
-		if i == m.SearchResultCursor {
-			cursor := cursorStyle.Render("▶")
-			label := activeStyle.Render(m.SearchResults[i])
-			items = append(items, fmt.Sprintf("  %s %s %s", cursor, num, label))
-		} else {
-			label := normalStyle.Render(m.SearchResults[i])
-			items = append(items, fmt.Sprintf("    %s %s", num, label))
-		}
-	}
-
-	resultPanel := lipgloss.NewStyle().
-		Border(lipgloss.RoundedBorder()).
-		BorderForeground(ColorBorder).
-		Padding(1, 2).Width(m.Width - 8).
-		Render(strings.Join(items, "\n"))
-	sections = append(sections, lipgloss.PlaceHorizontal(m.Width, lipgloss.Center, resultPanel))
-	sections = append(sections, "")
-
-	// Hints
-	k := lipgloss.NewStyle().Foreground(ColorHighlight).Bold(true)
-	d := lipgloss.NewStyle().Foreground(ColorDim)
-	hints := k.Render("[↑/↓]") + d.Render(" Select") + "  ·  " +
-		k.Render("[Enter]") + d.Render(" Play") + "  ·  " +
-		k.Render("[P]") + d.Render(" Add to Playlist") + "  ·  " +
-		k.Render("[Esc]") + d.Render(" Back")
-	sections = append(sections, lipgloss.PlaceHorizontal(m.Width, lipgloss.Center, hints))
-
-	content := strings.Join(sections, "\n")
-	content = m.fillAndStatusBar(content)
-	return content
-}
-
-func (m Model) viewScanning() string {
-	var sections []string
-
-	spinChars := []string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"}
-	spin := spinChars[m.Frame%len(spinChars)]
-
-	header := lipgloss.NewStyle().Foreground(ColorHighlight).Bold(true).
-		Render(fmt.Sprintf("  %s  Scanning repository...", spin))
-	sections = append(sections, "")
-	sections = append(sections, header)
-	sections = append(sections, "")
-
-	waveWidth := m.Width - 2
-	palette := GetPaletteForMood(m.MoodLabel)
-	wave := RenderInlineWave(waveWidth, m.Frame, palette)
-	sections = append(sections, wave)
-
-	content := strings.Join(sections, "\n")
-	content = m.fillAndStatusBar(content)
-	return content
-}
-
-func (m Model) viewPlaylist() string {
-	var sections []string
-
-	// If music is playing, show mini now-playing bar at top
-	if m.Controller != nil && m.IsPlaying {
-		nowPlaying := lipgloss.NewStyle().Foreground(ColorHighlight).
-			Render(fmt.Sprintf("  ▶ %s", m.TrackTitle))
-		sections = append(sections, nowPlaying)
-		sections = append(sections, lipgloss.NewStyle().Foreground(ColorBorder).
-			Render("  "+strings.Repeat("─", m.Width-4)))
-	}
-
-	header := lipgloss.NewStyle().Foreground(ColorHighlight).Bold(true).
-		Render("  ☰ Live Queue")
-	subtitle := lipgloss.NewStyle().Foreground(ColorDim).
-		Render(fmt.Sprintf("  %d tracks · %d in your personal playlist (see [O])", m.PQ.Len(), m.Personal.Len()))
-	sections = append(sections, "")
-	sections = append(sections, header)
-	sections = append(sections, subtitle)
-	sections = append(sections, "")
-
-	if m.PQ.Len() == 0 {
-		emptyBox := lipgloss.NewStyle().
-			Border(lipgloss.RoundedBorder()).
-			BorderForeground(ColorBorder).
-			Padding(2, 4).Width(m.Width - 10).
-			Foreground(ColorDim).
-			Render("No tracks yet\n\n[A] Search & add to personal playlist\n[O] Open personal playlist\n[Esc] Go back")
-		sections = append(sections, lipgloss.PlaceHorizontal(m.Width, lipgloss.Center, emptyBox))
-	} else {
-		var items []string
-		maxShow := m.Height - 12
-		if maxShow > 15 {
-			maxShow = 15
-		}
-		if maxShow < 5 {
-			maxShow = 5
-		}
-		if maxShow > m.PQ.Len() {
-			maxShow = m.PQ.Len()
-		}
-
-		// Scroll offset
-		scrollOffset := 0
-		if m.PlaylistCursor >= maxShow {
-			scrollOffset = m.PlaylistCursor - maxShow + 1
-		}
-
-		activeStyle := lipgloss.NewStyle().Foreground(ColorHighlight).Bold(true)
-		normalStyle := lipgloss.NewStyle().Foreground(ColorFg)
-		dimStyle := lipgloss.NewStyle().Foreground(ColorDim)
-		cursorStyle := lipgloss.NewStyle().Foreground(ColorHighlight).Bold(true)
-		nowPlayingStyle := lipgloss.NewStyle().Foreground(ColorSuccess)
-
-		for i := scrollOffset; i < scrollOffset+maxShow && i < m.PQ.Len(); i++ {
-			num := dimStyle.Render(fmt.Sprintf("%2d.", i+1))
-			name := m.PQ.At(i).DisplayName()
-			// Truncate
-			maxLen := m.Width - 16
-			if maxLen > 60 {
-				maxLen = 60
-			}
-			if len(name) > maxLen {
-				name = name[:maxLen-3] + "..."
-			}
-
-			playingMark := ""
-			if i == m.PQ.CurrentIndex() {
-				playingMark = nowPlayingStyle.Render(" ♪ playing")
-			}
-
-			if i == m.PlaylistCursor {
-				cursor := cursorStyle.Render("▶")
-				label := activeStyle.Render(name)
-				items = append(items, fmt.Sprintf("  %s %s %s%s", cursor, num, label, playingMark))
-			} else {
-				label := normalStyle.Render(name)
-				items = append(items, fmt.Sprintf("    %s %s%s", num, label, playingMark))
-			}
-		}
-
-		if m.PQ.Len() > scrollOffset+maxShow {
-			items = append(items, dimStyle.Render(fmt.Sprintf("    ↓ %d more below", m.PQ.Len()-scrollOffset-maxShow)))
-		}
-
-		panel := lipgloss.NewStyle().
-			Border(lipgloss.RoundedBorder()).
-			BorderForeground(ColorBorder).
-			Padding(0, 1).Width(m.Width - 6).
-			Render(strings.Join(items, "\n"))
-		sections = append(sections, lipgloss.PlaceHorizontal(m.Width, lipgloss.Center, panel))
-	}
-
-	// Status
-	if m.StatusMsg != "" {
-		sections = append(sections, "")
-		msg := lipgloss.NewStyle().Foreground(ColorHighlight).Render("  " + m.StatusMsg)
-		sections = append(sections, msg)
-	}
-
-	sections = append(sections, "")
-
-	// Hints
-	k := lipgloss.NewStyle().Foreground(ColorHighlight).Bold(true)
-	d := lipgloss.NewStyle().Foreground(ColorDim)
-	sep := d.Render("  ·  ")
-	hints := k.Render("[Enter]") + d.Render(" Play from here") + sep +
-		k.Render("[A]") + d.Render(" Search & Add") + sep +
-		k.Render("[D]") + d.Render(" Remove") + sep +
-		k.Render("[O]") + d.Render(" Personal Playlist") + sep +
-		k.Render("[Esc]") + d.Render(" Back")
-	sections = append(sections, lipgloss.PlaceHorizontal(m.Width, lipgloss.Center, hints))
-
-	content := strings.Join(sections, "\n")
-	content = m.fillAndStatusBar(content)
-	return content
-}
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Personal Playlist view — a dedicated window separate from the Live
-// Queue Playlist Manager above. It shows ONLY the tracks currently loaded
-// into m.Personal, one row per track, rendered fresh from that slice on
-// every frame. Adding goes through search (one track at a time, never a
-// bulk dump); removing a single track makes it disappear immediately
-// without any other row shifting unexpectedly. Nothing here ever mutates
-// m.PQ or touches the currently playing track — this list only decides
-// what plays once its turn comes up (see advanceIgnoringRepeatOne).
-// ─────────────────────────────────────────────────────────────────────────────
-
-func (m Model) viewPersonalPlaylist() string {
-	var sections []string
-
-	// If music is playing, show mini now-playing bar at top
-	if m.Controller != nil && m.IsPlaying {
-		nowPlaying := lipgloss.NewStyle().Foreground(ColorHighlight).
-			Render(fmt.Sprintf("  ▶ %s", m.TrackTitle))
-		sections = append(sections, nowPlaying)
-		sections = append(sections, lipgloss.NewStyle().Foreground(ColorBorder).
-			Render("  "+strings.Repeat("─", m.Width-4)))
-	}
-
-	header := lipgloss.NewStyle().Foreground(ColorSuccess).Bold(true).
-		Render("  📋 Personal Playlist")
-	subtitle := lipgloss.NewStyle().Foreground(ColorDim).
-		Render(fmt.Sprintf("  %d tracks · plays first, in order, before the live queue", m.Personal.Len()))
-	sections = append(sections, "")
-	sections = append(sections, header)
-	sections = append(sections, subtitle)
-	sections = append(sections, "")
-
-	if m.Personal.Len() == 0 {
-		emptyBox := lipgloss.NewStyle().
-			Border(lipgloss.RoundedBorder()).
-			BorderForeground(ColorBorder).
-			Padding(2, 4).Width(m.Width - 10).
-			Foreground(ColorDim).
-			Render("Nothing here yet\n\nSearch and add tracks one at a time —\nthey'll show up here, and only here,\nonce they're actually loaded in.\n\n[A] Search & add a track\n[Esc] Go back")
-		sections = append(sections, lipgloss.PlaceHorizontal(m.Width, lipgloss.Center, emptyBox))
-	} else {
-		var items []string
-		maxShow := m.Height - 12
-		if maxShow > 15 {
-			maxShow = 15
-		}
-		if maxShow < 5 {
-			maxShow = 5
-		}
-		if maxShow > m.Personal.Len() {
-			maxShow = m.Personal.Len()
-		}
-
-		scrollOffset := 0
-		if m.PersonalCursor >= maxShow {
-			scrollOffset = m.PersonalCursor - maxShow + 1
-		}
-
-		activeStyle := lipgloss.NewStyle().Foreground(ColorHighlight).Bold(true)
-		normalStyle := lipgloss.NewStyle().Foreground(ColorFg)
-		dimStyle := lipgloss.NewStyle().Foreground(ColorDim)
-		cursorStyle := lipgloss.NewStyle().Foreground(ColorHighlight).Bold(true)
-
-		maxLen := m.Width - 16
-		if maxLen > 60 {
-			maxLen = 60
-		}
-
-		for i := scrollOffset; i < scrollOffset+maxShow && i < m.Personal.Len(); i++ {
-			num := dimStyle.Render(fmt.Sprintf("%2d.", i+1))
-			name := m.Personal.At(i).DisplayName()
-			if len(name) > maxLen {
-				name = name[:maxLen-3] + "..."
-			}
-
-			nextMark := ""
-			if i == 0 {
-				nextMark = lipgloss.NewStyle().Foreground(ColorSuccess).Render(" ♪ plays next")
-			}
-
-			if i == m.PersonalCursor {
-				cursor := cursorStyle.Render("▶")
-				label := activeStyle.Render(name)
-				items = append(items, fmt.Sprintf("  %s %s %s%s", cursor, num, label, nextMark))
-			} else {
-				label := normalStyle.Render(name)
-				items = append(items, fmt.Sprintf("    %s %s%s", num, label, nextMark))
-			}
-		}
-
-		if m.Personal.Len() > scrollOffset+maxShow {
-			items = append(items, dimStyle.Render(fmt.Sprintf("    ↓ %d more below", m.Personal.Len()-scrollOffset-maxShow)))
-		}
-
-		panel := lipgloss.NewStyle().
-			Border(lipgloss.RoundedBorder()).
-			BorderForeground(ColorSuccess).
-			Padding(0, 1).Width(m.Width - 6).
-			Render(strings.Join(items, "\n"))
-		sections = append(sections, lipgloss.PlaceHorizontal(m.Width, lipgloss.Center, panel))
-	}
-
-	// Status
-	if m.StatusMsg != "" {
-		sections = append(sections, "")
-		msg := lipgloss.NewStyle().Foreground(ColorHighlight).Render("  " + m.StatusMsg)
-		sections = append(sections, msg)
-	}
-
-	sections = append(sections, "")
-
-	k := lipgloss.NewStyle().Foreground(ColorHighlight).Bold(true)
-	d := lipgloss.NewStyle().Foreground(ColorDim)
-	sep := d.Render("  ·  ")
-	hints := k.Render("[A]") + d.Render(" Search & Add") + sep +
-		k.Render("[D]") + d.Render(" Remove") + sep +
-		k.Render("[C]") + d.Render(" Clear All") + sep +
-		k.Render("[Esc]") + d.Render(" Back")
-	sections = append(sections, lipgloss.PlaceHorizontal(m.Width, lipgloss.Center, hints))
-
-	content := strings.Join(sections, "\n")
-	content = m.fillAndStatusBar(content)
-	return content
-}
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Theme selection view
-// ─────────────────────────────────────────────────────────────────────────────
-
-func (m Model) viewThemeSelect() string {
-	var sections []string
-
-	// Now playing indicator
-	if m.Controller != nil && m.IsPlaying {
-		np := lipgloss.NewStyle().Foreground(ColorHighlight).
-			Render(fmt.Sprintf("  ▶ %s", m.TrackTitle))
-		sections = append(sections, np)
-		sections = append(sections, lipgloss.NewStyle().Foreground(ColorBorder).
-			Render("  "+strings.Repeat("─", m.Width-4)))
-	}
-
-	header := lipgloss.NewStyle().Foreground(ColorHighlight).Bold(true).
-		Render("  ◆ Select Theme")
-	subtitle := lipgloss.NewStyle().Foreground(ColorDim).
-		Render("  Navigate ↑/↓ to preview — Enter to apply")
-	sections = append(sections, "")
-	sections = append(sections, header)
-	sections = append(sections, subtitle)
-	sections = append(sections, "")
-
-	// Theme list with color previews
-	var items []string
-	for i, t := range AllThemes {
-		// Color preview swatches
-		swatch := lipgloss.NewStyle().Foreground(t.Highlight).Render("██") +
-			lipgloss.NewStyle().Foreground(t.Accent).Render("██") +
-			lipgloss.NewStyle().Foreground(t.Warm).Render("██") +
-			lipgloss.NewStyle().Foreground(t.Success).Render("██") +
-			lipgloss.NewStyle().Foreground(t.Error).Render("██")
-
-		name := t.Name
-		if i == m.ThemeCursor {
-			cursor := lipgloss.NewStyle().Foreground(ColorHighlight).Bold(true).Render("▶")
-			label := lipgloss.NewStyle().Foreground(ColorHighlight).Bold(true).Render(name)
-			items = append(items, fmt.Sprintf("  %s  %s  %s", cursor, swatch, label))
-		} else {
-			label := lipgloss.NewStyle().Foreground(ColorFg).Render(name)
-			items = append(items, fmt.Sprintf("      %s  %s", swatch, label))
-		}
-	}
-
-	panel := lipgloss.NewStyle().
-		Border(lipgloss.RoundedBorder()).
-		BorderForeground(ColorBorder).
-		Padding(1, 2).Width(m.Width - 10).
-		Render(strings.Join(items, "\n"))
-	sections = append(sections, lipgloss.PlaceHorizontal(m.Width, lipgloss.Center, panel))
-	sections = append(sections, "")
-
-	// Preview area — show current theme applied to sample text
-	preview := lipgloss.NewStyle().Foreground(ColorHighlight).Bold(true).Render("  Highlight") + "  " +
-		lipgloss.NewStyle().Foreground(ColorAccent).Render("Accent") + "  " +
-		lipgloss.NewStyle().Foreground(ColorFg).Render("Text") + "  " +
-		lipgloss.NewStyle().Foreground(ColorDim).Render("Dimmed") + "  " +
-		lipgloss.NewStyle().Foreground(ColorSuccess).Render("●") + " " +
-		lipgloss.NewStyle().Foreground(ColorError).Render("●") + " " +
-		lipgloss.NewStyle().Foreground(ColorWarm).Render("●")
-	sections = append(sections, lipgloss.PlaceHorizontal(m.Width, lipgloss.Center, preview))
-	sections = append(sections, "")
-
-	// Hints
-	k := lipgloss.NewStyle().Foreground(ColorHighlight).Bold(true)
-	d := lipgloss.NewStyle().Foreground(ColorDim)
-	hints := k.Render("[↑/↓]") + d.Render(" Preview") + "  ·  " +
-		k.Render("[Enter]") + d.Render(" Apply") + "  ·  " +
-		k.Render("[Esc]") + d.Render(" Cancel")
-	sections = append(sections, lipgloss.PlaceHorizontal(m.Width, lipgloss.Center, hints))
-
-	content := strings.Join(sections, "\n")
-	content = m.fillAndStatusBar(content)
-	return content
-}
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Shared rendering helpers
-// ─────────────────────────────────────────────────────────────────────────────
-
-func (m Model) renderMenu(moodColor lipgloss.Color) string {
-	var items []string
-
-	activeStyle := lipgloss.NewStyle().Foreground(moodColor).Bold(true)
-	normalStyle := lipgloss.NewStyle().Foreground(ColorFg)
-	dimStyle := lipgloss.NewStyle().Foreground(ColorDim)
-	cursorStyle := lipgloss.NewStyle().Foreground(moodColor).Bold(true)
-
-	for i, item := range m.MenuItems {
-		var line string
-		if i == m.MenuCursor {
-			line = fmt.Sprintf("  %s %s %s %s",
-				cursorStyle.Render("❯"),
-				item.Icon,
-				activeStyle.Render(item.Label),
-				dimStyle.Render("· "+item.Desc))
-		} else {
-			line = fmt.Sprintf("    %s %s", item.Icon, normalStyle.Render(item.Label))
-		}
-		items = append(items, line)
-	}
-
-	panel := lipgloss.NewStyle().
-		Border(lipgloss.RoundedBorder()).
-		BorderForeground(ColorBorder).
-		Padding(1, 2).Width(60).
-		Render(strings.Join(items, "\n"))
-
-	return panel
-}
-
-// renderUpdateStatus builds the home-screen version/update line. It always
-// renders something, covering all four states of the launch-time check:
-// still running, found a newer release, already current, or the check
-// failed (network/rate-limit) — the last one stays deliberately low-key
-// since a failed background check isn't the user's problem to solve.
-func (m Model) renderUpdateStatus() string {
-	dim := lipgloss.NewStyle().Foreground(ColorDim)
-	key := lipgloss.NewStyle().Foreground(ColorHighlight).Bold(true)
-	ok := lipgloss.NewStyle().Foreground(ColorSuccess).Bold(true)
-
-	version := config.Version
-	if m.UpdateCurrentVersion != "" {
-		version = m.UpdateCurrentVersion
-	}
-	base := dim.Render("v" + strings.TrimPrefix(version, "v"))
-
-	switch {
-	case m.UpdateInProgress:
-		return base + dim.Render("  ·  ") + ok.Render(fmt.Sprintf("⬆ Installing v%s...", m.UpdateLatestVersion))
-
-	case m.UpdateAvailable:
-		return base + dim.Render("  ·  ") +
-			ok.Render(fmt.Sprintf("⬆ v%s available", m.UpdateLatestVersion)) +
-			dim.Render("  ·  ") + key.Render("[U]") + dim.Render(" Install now")
-
-	case !m.UpdateChecked:
-		return base + dim.Render("  ·  checking for updates...")
-
-	case m.UpdateErr != "":
-		return base + dim.Render("  ·  update check unavailable")
-
-	default:
-		return base + dim.Render("  ·  up to date")
-	}
-}
-
-func (m Model) renderHints() string {
-	k := lipgloss.NewStyle().Foreground(ColorHighlight).Bold(true)
-	d := lipgloss.NewStyle().Foreground(ColorDim)
-	sep := d.Render("  ·  ")
-	hints := k.Render("[↑/↓]") + d.Render(" Navigate") + sep +
-		k.Render("[Enter]") + d.Render(" Select") + sep +
-		k.Render("[T]") + d.Render(" Theme") + sep +
-		k.Render("[V]") + d.Render(" Visual")
-	if m.UpdateAvailable && !m.UpdateInProgress {
-		hints += sep + k.Render("[U]") + d.Render(" Update")
-	}
-	hints += sep + k.Render("[Q]") + d.Render(" Quit")
-	return hints
-}
-
-func (m Model) renderPlayingHints() string {
-	k := lipgloss.NewStyle().Foreground(ColorHighlight).Bold(true)
-	d := lipgloss.NewStyle().Foreground(ColorDim)
-	sep := d.Render("  ·  ")
-
-	repeatLabel := "Off"
-	switch m.RepeatMode {
-	case "one":
-		repeatLabel = "🔂"
-	case "all":
-		repeatLabel = "🔁"
-	}
-
-	return k.Render("[Space]") + d.Render(" Pause") + sep +
-		k.Render("[N]") + d.Render(" Next") + sep +
-		k.Render("[L]") + d.Render(" Loop "+repeatLabel) + sep +
-		k.Render("[P]") + d.Render(" Queue") + sep +
-		k.Render("[O]") + d.Render(" My Playlist") + sep +
-		k.Render("[V]") + d.Render(" Visual") + sep +
-		k.Render("[Esc]") + d.Render(" Back") + sep +
-		k.Render("[Q]") + d.Render(" Quit")
-}
-
-func (m Model) renderProgress() string {
-	width := m.Width - 16
-	if width > 80 {
-		width = 80
-	}
-	if width < 20 {
-		width = 20
-	}
-
-	moodColor := ColorHighlight
-	if m.MoodLabel != "" {
-		moodColor = MoodColor(m.MoodLabel)
-	}
-
-	// Calculate real progress
-	var progress float64
-	if m.Duration > 0 {
-		progress = float64(m.Elapsed) / float64(m.Duration)
-		if progress > 1.0 {
-			progress = 1.0
-		}
-		if progress < 0 {
-			progress = 0
-		}
-	} else {
-		// Unknown duration (live stream) — show a pulsing indicator
-		progress = (math.Sin(float64(m.Frame)*0.03) + 1) / 2 * 0.3
-	}
-
-	filled := int(progress * float64(width))
-	if filled > width {
-		filled = width
-	}
-	if filled < 0 {
-		filled = 0
-	}
-
-	barFull := lipgloss.NewStyle().Foreground(moodColor).Render(strings.Repeat("━", filled))
-	barEmpty := lipgloss.NewStyle().Foreground(ColorBorder).Render(strings.Repeat("─", width-filled))
-	dot := lipgloss.NewStyle().Foreground(moodColor).Bold(true).Render("●")
-
-	elapsed := formatDuration(m.Elapsed)
-	total := formatDuration(m.Duration)
-	if m.Duration == 0 {
-		total = "LIVE"
-	}
-	ts := lipgloss.NewStyle().Foreground(ColorDim)
-
-	return ts.Render(elapsed) + " " + barFull + dot + barEmpty + " " + ts.Render(total)
-}
-
-func (m Model) renderStatusBar() string {
-	moodColor := ColorHighlight
-	if m.MoodLabel != "" {
-		moodColor = MoodColor(m.MoodLabel)
-	}
-
-	left := lipgloss.NewStyle().Foreground(ColorDim).Render("  ◈ moodwave")
-	right := ""
-	if m.MoodLabel != "" {
-		ms := lipgloss.NewStyle().Foreground(moodColor).Bold(true)
-		right = fmt.Sprintf("%s %s · %.0f%%", m.MoodEmoji, ms.Render(m.MoodLabel), m.MoodConfidence*100)
-	}
-	// Read the real build version rather than a hardcoded literal — this
-	// used to be a fixed "v1.0.5" string, so the status bar kept claiming
-	// an old version no matter what the binary actually was.
-	version := lipgloss.NewStyle().Foreground(ColorDim).
-		Render("v" + strings.TrimPrefix(config.Version, "v"))
-
-	gap := m.Width - lipgloss.Width(left) - lipgloss.Width(right) - lipgloss.Width(version) - 4
-	if gap < 0 {
-		gap = 0
-	}
-
-	barStyle := lipgloss.NewStyle().Background(lipgloss.Color("#111111")).Width(m.Width)
-	bar := left + strings.Repeat(" ", gap) + right + "  " + version + "  "
-	return barStyle.Render(bar)
-}
-
-func (m Model) fillAndStatusBar(content string) string {
-	contentLines := strings.Count(content, "\n") + 1
-	if m.Height > contentLines+1 {
-		content += strings.Repeat("\n", m.Height-contentLines-2)
-	}
-	content += "\n" + m.renderStatusBar()
-	return content
-}
-
 func formatDuration(d time.Duration) string {
 	mins := int(d.Minutes())
 	secs := int(d.Seconds()) % 60
@@ -1793,6 +1075,12 @@ const maxConsecutiveFailures = 3
 // specific class of bug this replaces: three/four call sites each holding
 // a slightly different copy of "what plays next" logic.
 func (m *Model) resolveOutcome(outcome playbackOutcome, resolveErr error) tea.Cmd {
+	// A failed track must never be retried with the stream link that just
+	// failed (signed YouTube links expire and then answer 403 forever).
+	if outcome == outcomeErrored {
+		forgetResolvedStream(m.PQ.Current())
+	}
+
 	// Stop whatever was playing — every outcome starts from a clean slate.
 	if m.Controller != nil {
 		m.Controller.Stop()
@@ -1914,6 +1202,42 @@ func (m *Model) advanceIgnoringRepeatOne() tea.Cmd {
 	return tea.Tick(3*time.Second, func(t time.Time) tea.Msg { return statusClearMsg{} })
 }
 
+// forgetResolvedStream drops a cached direct stream link from a YouTube
+// candidate so the next attempt resolves a fresh one.
+func forgetResolvedStream(c *recommender.Candidate) {
+	if c == nil || c.Track == nil || c.Track.Source != "youtube" || c.Track.ID == "" {
+		return
+	}
+	c.Track.StreamURL = "https://www.youtube.com/watch?v=" + c.Track.ID
+}
+
+// earlyEndReason returns a non-nil error when the controller that just
+// stopped did not finish a real playthrough of the current track.
+func (m *Model) earlyEndReason() error {
+	if m.Controller == nil {
+		return nil
+	}
+	st := m.Controller.Status()
+	if st.State == playback.StateError {
+		msg := strings.TrimSpace(strings.ReplaceAll(st.Error, "moodwave-stream:", ""))
+		if msg == "" {
+			msg = "audio backend exited with an error"
+		}
+		return fmt.Errorf("%s", msg)
+	}
+	if m.PlayStarted.IsZero() {
+		return nil
+	}
+	played := time.Since(m.PlayStarted) - m.PausedTotal
+	if played < 3*time.Second {
+		return fmt.Errorf("stream stopped immediately")
+	}
+	if m.Duration > 0 && played+20*time.Second < m.Duration {
+		return fmt.Errorf("stream cut off early")
+	}
+	return nil
+}
+
 // extractMoodKeyword pulls a mood-related word from a title for similar search.
 func extractMoodKeyword(title string) string {
 	keywords := []string{"lofi", "chill", "relax", "calm", "focus", "study",
@@ -2008,7 +1332,7 @@ func Run(moodLabel, moodEmoji string, confidence float64, onAction func(action, 
 	m.OnAction = onAction
 	m.ScanFn = scanFn
 
-	p := tea.NewProgram(m, tea.WithAltScreen())
+	p := tea.NewProgram(m, tea.WithAltScreen(), tea.WithMouseAllMotion())
 	_, err := p.Run()
 	return err
 }

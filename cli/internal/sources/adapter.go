@@ -45,6 +45,10 @@ type Track struct {
 	// PreviewURL is a short preview URL (30s clips, etc.).
 	PreviewURL string `json:"preview_url"`
 
+	// ThumbnailURL is a cover/thumbnail image URL for the track (empty if
+	// the source has none). Must point at a JPEG/PNG/GIF image.
+	ThumbnailURL string `json:"thumbnail_url,omitempty"`
+
 	// LyricsAvailable is true if synchronized lyrics can be fetched.
 	LyricsAvailable bool `json:"lyrics_available"`
 

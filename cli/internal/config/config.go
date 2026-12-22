@@ -18,7 +18,7 @@ import (
 )
 
 // Version is injected at build time via ldflags.
-var Version = "2.0.0"
+var Version = "2.1.0"
 
 // BuildTime is injected at build time via ldflags.
 var BuildTime = "unknown"
@@ -76,6 +76,12 @@ type Config struct {
 
 	// Paths (resolved at load time)
 	Paths PathConfig `json:"paths"`
+
+	// AutoUpdate keeps Moodwave and its helpers current without asking: the
+	// TUI installs new Moodwave releases in the background (verified against
+	// the published checksum), and stale yt-dlp copies are refreshed.
+	// Disable with "auto_update": false or MOODWAVE_NO_AUTO_UPDATE=1.
+	AutoUpdate bool `json:"auto_update"`
 
 	// Debug / dev
 	Debug bool   `json:"debug"`
@@ -244,8 +250,9 @@ type PathConfig struct {
 func Defaults() Config {
 	paths := resolvePaths()
 	return Config{
-		Version:   Version,
-		BuildTime: BuildTime,
+		Version:    Version,
+		BuildTime:  BuildTime,
+		AutoUpdate: true,
 		Scanner: ScannerConfig{
 			MaxDepth:     12,
 			MaxFiles:     50000,
@@ -448,6 +455,11 @@ func applyEnvOverrides(cfg *Config) {
 	}
 	if v := os.Getenv("MOODWAVE_NO_UNICODE"); v == "1" || strings.ToLower(v) == "true" {
 		cfg.Visual.NoUnicode = true
+	}
+
+	// Updates.
+	if v := os.Getenv("MOODWAVE_NO_AUTO_UPDATE"); v == "1" || strings.ToLower(v) == "true" {
+		cfg.AutoUpdate = false
 	}
 
 	// Playback overrides.

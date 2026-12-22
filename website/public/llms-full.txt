@@ -68,17 +68,17 @@ Moodwave is a developer-centric CLI tool written in Go that solves audio decisio
 
 2. **Mood Inference Engine (`internal/mood`)**:
    - Evaluates signal weights to produce a composite confidence score.
-   - Supported Developer Moods:
-     - `focused`: Clean code, steady git flow, low TODO ratio -> Minimalist Techno, Lofi, Synthwave (90-120 BPM).
-     - `calm`: Documentation, minor refactors -> Ambient, Piano, Acoustic (60-80 BPM).
-     - `intense`: High-velocity commits, rapid edits -> Drum & Bass, Breakcore, Cyberpunk (140-175 BPM).
-     - `chaotic`: Multiple modified files, merge conflicts, high TODO count -> Industrial, Post-Rock, Heavy Electronic.
-     - `sprint`: Pre-release activity, test execution spikes -> Upbeat Synthwave, Melodic House (120-130 BPM).
-     - `debugging`: Error handling edits, high stack trace comments -> Dark Ambient, Deep Techno (80-110 BPM).
-     - `chill`: Exploration, reading PRs -> Downtempo, Chillhop, Jazzhop.
-     - `late-night`: Commits past 11 PM, high line count -> Synthwave, Vaporwave, Nocturnal Ambient.
-     - `flow`: Steady linear commits, balanced test-to-code ratio -> Progressive Trance, Melodic Techno.
-     - `ambient`: Zero git activity, exploratory mode -> Drone, Nature Sounds, Soundscapes.
+   - Supported developer moods (exactly ten; target tempo and tags come from `internal/mood/engine.go`):
+     - `focused`: 70-95 BPM, low energy -> lo-fi, ambient, instrumental, study.
+     - `calm`: 60-85 BPM, low energy -> acoustic, soft, meditation.
+     - `intense`: 120-155 BPM, high energy -> electronic, driving, industrial.
+     - `chaotic`: 130-165 BPM, very high energy -> punk, noise, glitch.
+     - `experimental`: 80-125 BPM, medium energy -> generative, avant-garde electronic.
+     - `minimal`: 60-80 BPM, very low energy -> drone, minimal ambient.
+     - `polished`: 90-115 BPM, medium energy -> smooth jazz, bossa, clean.
+     - `late-night`: 60-85 BPM, low energy -> dark ambient, nocturnal, soft electronic.
+     - `sprint`: 120-145 BPM, high energy -> motivational, driving beats.
+     - `debugging`: 70-95 BPM, low energy -> repetitive, stable, deep focus.
 
 3. **Recommender Engine (`internal/recommender`)**:
    - Queries source registries using target mood traits (BPM bounds, genre tags, energy scores).
@@ -92,8 +92,12 @@ Moodwave is a developer-centric CLI tool written in Go that solves audio decisio
 5. **Bubble Tea TUI (`internal/tui`)**:
    - Built on Charmbracelet's Bubble Tea framework.
    - Decoupled event loop prevents audio buffering from freezing terminal interactions.
-   - 20+ dynamic terminal visualizers: Doom-style Fire, Digital Rain Matrix, Frequency Spectrum, Plasma Waves, Aurora Borealis, DNA Double Helix, Campfire, Starfield, Audio Pulses.
-   - 7 curated themes: `midnight`, `dracula`, `nord`, `tokyonight`, `gruvbox`, `catppuccin`, `solarized`.
+   - Full-terminal player (v2.1.0+): the current track's album art (YouTube cover, or a generated cover) or one of 17 animated scenes fills the terminal under a glass playback panel with a clickable seek bar and labelled buttons.
+   - 17 animated scenes from the MIT-licensed ascii-magic-art library, one mapped to each mood by default (focused: Fuji Dawn Lake, calm: Aurora Cabin Snowfall, debugging: Campfire Under Stars, experimental: Floating Islands, minimal: Ganges Dawn, late-night: Moonlit Mausoleum, polished: Sea Torii Sunset, intense: Slot Canyon Light, sprint: Red Rock Outback Dusk, chaotic: Rainforest Falls Mist), plus seven more.
+   - 6 drawing styles: Photo, Dots (halftone), Braille, CRT, ASCII, Duotone. Auto uses Photo for covers and Dots for scenes.
+   - Full mouse support: hover, click, click-to-seek, wheel to change visuals.
+   - 7 themes that restyle every screen: `midnight`, `dracula`, `nord`, `tokyonight`, `gruvbox`, `catppuccin`, `solarized`.
+   - Automatic updates: the TUI installs new Moodwave releases in the background (SHA-256 verified) and refreshes its yt-dlp copy when it is over 14 days old. Disable with `"auto_update": false` or `MOODWAVE_NO_AUTO_UPDATE=1`.
 
 ---
 
@@ -155,9 +159,15 @@ moodwave          # Launch interactive TUI
 - `D`: Remove selected track from playlist
 - `C`: Clear entire personal playlist
 - `T`: Open Live Theme Preview Selector
-- `V`: Cycle through 20+ live visualizer algorithms
-- `U`: Trigger in-app upgrade if a newer version is available
-- `Q` / `Esc`: Back / Quit
+- `V` / `Shift+S`: Next / previous visual (album art, mood scene, every scene)
+- `A`: Back to the song's album art
+- `M` / `Shift+M`: Next / previous drawing style
+- `←` / `→`: Seek 10 seconds
+- `F`: Hide / show the playback panel
+- `Tab`: Back to the player from any screen
+- `Esc`: Back to the menu (music keeps playing); `X`: stop playback
+- `U`: Install an available update now (updates also install automatically)
+- `Q`: Quit
 
 ---
 

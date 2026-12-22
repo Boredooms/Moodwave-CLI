@@ -235,6 +235,9 @@ func (a *YouTubeAdapter) SearchTracks(ctx context.Context, q SearchQuery) ([]Tra
 			StreamURL: "https://www.youtube.com/watch?v=" + videoID,
 			License:   "CC",
 			MoodTags:  moodTags,
+			// mqdefault is a 320x180 JPEG without letterbox bars, served for
+			// every public video; used as album art in the TUI.
+			ThumbnailURL: "https://i.ytimg.com/vi/" + videoID + "/mqdefault.jpg",
 		}
 		tracks = append(tracks, t)
 		count++
@@ -300,68 +303,38 @@ func (a *YouTubeAdapter) ResolveTrack(ctx context.Context, id string) (*Track, e
 	}
 
 	// If we have a valid yt-dlp executable, try it first!
+	var ytDlpErr string
 	if _, statErr := os.Stat(ytDlpPath); statErr == nil {
-		// Run yt-dlp to get direct audio URL + metadata.
-		// Use --print to get URL, duration, title, and artist in one call.
-		args := []string{
-			"--print", "urls",
-			"--print", "duration",
-			"--print", "title",
-			"--print", "channel",
-			"-f", "ba[ext=m4a]/ba",
-			"--no-warnings",
-			"--socket-timeout", "10",
-			"--retries", "2",
+		managed := isManagedYtDlp(ytDlpPath)
+		if managed {
+			// YouTube changes often enough that a months-old yt-dlp is the
+			// most common reason "some songs don't play". Refresh the copy we
+			// downloaded ourselves when it has gone stale.
+			refreshStaleYtDlp(ctx, ytDlpPath)
 		}
 
-		// Check for available JS runtimes and add them
-		jsRuntimes := detectJSRuntimes()
-		if jsRuntimes != "" {
-			args = append(args, "--js-runtimes", jsRuntimes)
+		track, errTail := a.extractWithYtDlp(ctx, ytDlpPath, id, videoURL)
+		if track != nil {
+			return track, nil
 		}
+		ytDlpErr = errTail
 
-		args = append(args, videoURL)
-
-		// Use a tight timeout for yt-dlp — fall through to Invidious quickly if it fails
-		ytCtx, ytCancel := context.WithTimeout(ctx, 15*time.Second)
-		defer ytCancel()
-
-		cmd := exec.CommandContext(ytCtx, ytDlpPath, args...)
-		var stdout, stderr bytes.Buffer
-		cmd.Stdout = &stdout
-		cmd.Stderr = &stderr
-
-		_ = cmd.Run()
-		lines := strings.Split(strings.TrimSpace(stdout.String()), "\n")
-
-		// Parse output: line 0 = URL, line 1 = duration, line 2 = title, line 3 = channel
-		if len(lines) >= 1 {
-			directURL := strings.TrimSpace(lines[0])
-			if strings.Contains(directURL, "googlevideo.com") {
-				dur := 0
-				title := "YouTube Video"
-				artist := ""
-				if len(lines) >= 2 {
-					fmt.Sscanf(strings.TrimSpace(lines[1]), "%d", &dur)
-				}
-				if len(lines) >= 3 && strings.TrimSpace(lines[2]) != "" {
-					title = strings.TrimSpace(lines[2])
-				}
-				if len(lines) >= 4 && strings.TrimSpace(lines[3]) != "" {
-					artist = strings.TrimSpace(lines[3])
-				}
-				return &Track{
-					ID:        id,
-					Source:    a.Name(),
-					Title:     title,
-					Artist:    artist,
-					Duration:  dur,
-					StreamURL: directURL,
-					License:   "CC",
-				}, nil
+		// One more try, after updating yt-dlp itself when we own the binary
+		// (a system-installed one is left alone). Skipped when the caller's
+		// deadline is nearly gone so a retry can't eat the whole budget.
+		if dl, ok := ctx.Deadline(); !ok || time.Until(dl) > 20*time.Second {
+			if managed {
+				updateYtDlp(ctx, ytDlpPath, 20*time.Second)
+			}
+			track, errTail = a.extractWithYtDlp(ctx, ytDlpPath, id, videoURL)
+			if track != nil {
+				return track, nil
+			}
+			if errTail != "" {
+				ytDlpErr = errTail
 			}
 		}
-		// If extraction failed, fall through to Invidious silently
+		// If extraction failed, fall through to Invidious
 	}
 
 	// Fallback to Invidious public instances if local extraction failed or wasn't available!
@@ -374,7 +347,7 @@ func (a *YouTubeAdapter) ResolveTrack(ctx context.Context, id string) (*Track, e
 
 	fallbackReq, err := http.NewRequestWithContext(invCtx, http.MethodGet, "https://api.invidious.io/instances.json", nil)
 	if err != nil {
-		return nil, fmt.Errorf("youtube: failed to resolve audio stream URL for video %s", id)
+		return nil, resolveFailure(id, ytDlpErr)
 	}
 	fallbackReq.Header.Set("User-Agent", youtubeUserAgent)
 
@@ -383,7 +356,7 @@ func (a *YouTubeAdapter) ResolveTrack(ctx context.Context, id string) (*Track, e
 		// Invidious directory unreachable — no point trying per-instance
 		// lookups with no instance list. Fail clean instead of leaking the
 		// raw network error.
-		return nil, fmt.Errorf("youtube: failed to resolve audio stream URL for video %s", id)
+		return nil, resolveFailure(id, ytDlpErr)
 	}
 	defer resp.Body.Close()
 
@@ -391,7 +364,7 @@ func (a *YouTubeAdapter) ResolveTrack(ctx context.Context, id string) (*Track, e
 	if err := json.NewDecoder(resp.Body).Decode(&raw); err != nil {
 		// Malformed/unexpected instances.json — fail clean instead of
 		// leaking the raw decode error, matching the request-error path above.
-		return nil, fmt.Errorf("youtube: failed to resolve audio stream URL for video %s", id)
+		return nil, resolveFailure(id, ytDlpErr)
 	}
 
 	// Try up to 12 instances.
@@ -453,7 +426,7 @@ func (a *YouTubeAdapter) ResolveTrack(ctx context.Context, id string) (*Track, e
 		}
 	}
 
-	return nil, fmt.Errorf("youtube: failed to resolve audio stream URL for video %s", id)
+	return nil, resolveFailure(id, ytDlpErr)
 }
 
 // extractYtInitialData scans the search-results page incrementally and

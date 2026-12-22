@@ -2,13 +2,14 @@
 
 **A terminal-native developer mood music companion.**
 
+[![Version](https://img.shields.io/badge/version-2.1.0-white.svg)](../CHANGELOG.md)
 [![License: MIT](https://img.shields.io/badge/License-MIT-white.svg)](LICENSE)
 [![Platform: Windows | macOS | Linux](https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux-white.svg)]()
 [![Runtime: Go](https://img.shields.io/badge/Runtime-Go-00ADD8.svg)](https://go.dev)
 
 ---
 
-Moodwave scans your codebase, infers the current coding mood, and plays matching music directly in your terminal — with a full Bubble Tea TUI, 20+ live visualizers, switchable themes, and a curated personal playlist.
+Moodwave scans your codebase, infers the current coding mood, and plays matching music directly in your terminal. Version 2.1.0 fills the whole terminal with the song's album art or one of 17 animated scenes, in six drawing styles, with full mouse support, seeking and live themes.
 
 **The CLI is the product. The website is promotional only.**
 
@@ -17,15 +18,15 @@ Moodwave scans your codebase, infers the current coding mood, and plays matching
 ## Screenshots
 
 <p align="center">
-  <img src="../docs/screenshots/Home.png" width="820" alt="Moodwave home screen with banner, menu, and animated pixel pet" />
+  <img src="../docs/screenshots/player-photo.svg" width="860" alt="Moodwave now-playing screen with the album art across the terminal and a glass playback panel" />
 </p>
 
 <p align="center">
-  <img src="../docs/screenshots/playing.png" width="820" alt="Moodwave now-playing screen with live visualizer and progress bar" />
+  <img src="../docs/screenshots/player-scene-dots.svg" width="860" alt="The Campfire Under Stars scene drawn as halftone dots behind the player" />
 </p>
 
 <p align="center">
-  <img src="../docs/screenshots/search_console.png" width="820" alt="Moodwave search screen with live YouTube results" />
+  <img src="../docs/screenshots/home.svg" width="860" alt="Moodwave home screen with the gradient logo, menu and visual picker" />
 </p>
 
 ---
@@ -101,22 +102,33 @@ one is available, a banner appears on the home screen and `[U]` installs it in p
 
 ## TUI Keyboard Shortcuts
 
-| Key         | Context               | Action                              |
-|-------------|-----------------------|-------------------------------------|
-| `↑` / `↓`   | Anywhere              | Navigate                            |
-| `Enter`     | Anywhere              | Select                              |
-| `Space`     | Now Playing           | Pause / resume                      |
-| `N`         | Now Playing           | Next track                          |
-| `L`         | Now Playing           | Cycle repeat: off → one → all       |
-| `P`         | Now Playing           | Open Live Queue                     |
-| `O`         | Now Playing / Queue   | Open Personal Playlist              |
-| `A`         | Playlist views        | Search and add a track              |
-| `D`         | Playlist views        | Remove the selected track           |
-| `C`         | Personal Playlist     | Clear the whole personal playlist   |
-| `T`         | Anywhere              | Theme selector                      |
-| `V`         | Anywhere              | Cycle visualizer                    |
-| `U`         | Home                  | Install available update            |
-| `Q` / `Esc` | Anywhere              | Back / quit                         |
+| Key               | Context               | Action                                         |
+|-------------------|-----------------------|------------------------------------------------|
+| `↑` / `↓`         | Menus and lists       | Navigate                                       |
+| `Enter`           | Menus and lists       | Select / play                                  |
+| `Space`           | Now Playing           | Pause / resume                                 |
+| `←` / `→`         | Now Playing           | Seek 10 s back / forward                       |
+| `N`               | Now Playing           | Next track                                     |
+| `L`               | Now Playing           | Cycle repeat: off → one → all                  |
+| `V` / `Shift+S`   | Home, Now Playing     | Next / previous visual (album art, scenes)     |
+| `A`               | Home, Now Playing     | Back to the song's album art                   |
+| `M` / `Shift+M`   | Home, Now Playing     | Next / previous drawing style                  |
+| `F`               | Now Playing           | Hide / show the playback panel                 |
+| `P`               | Now Playing           | Open Live Queue                                |
+| `O`               | Now Playing / Queue   | Open Personal Playlist                         |
+| `Tab`             | Any screen            | Back to the player while a song is loaded      |
+| `Esc`             | Now Playing           | Back to the menu (music keeps playing)         |
+| `X`               | Now Playing           | Stop playback                                  |
+| `A`               | Playlist views        | Search and add a track                         |
+| `D`               | Playlist views        | Remove the selected track                      |
+| `C`               | Personal Playlist     | Clear the whole personal playlist              |
+| `T`               | Home, Now Playing     | Theme selector                                 |
+| `U`               | Home                  | Install available update                       |
+| `Q`               | Anywhere              | Quit                                           |
+
+The mouse works too: hover highlights, click selects or presses, clicking the
+progress bar seeks, the wheel switches visuals in the player, and clicking the
+art pauses.
 
 ### Personal Playlist vs Live Queue
 
@@ -189,19 +201,26 @@ Detected moods and their music mapping:
 
 ---
 
-## Terminal Visualizers
+## Visuals
 
-Cycle live with `[V]` in the TUI, or set a default with `moodwave visual <mode>`.
-All visualizers size themselves to the current terminal dimensions.
+The player draws one visual across the whole terminal, resized to any window:
 
-| | | | |
+- **Album art** — the current track's cover, fetched in the background (a generated cover when there is none).
+- **17 animated scenes** (from the MIT-licensed [ascii-magic-art](https://github.com/kailashsr38/ascii-magic-art)), each mood mapped to one by default:
+
+| Mood | Scene | Mood | Scene |
 |---|---|---|---|
-| `spectrum` | `fire` | `matrix` | `rain` |
-| `plasma` | `aurora` | `snow` | `fireflies` |
-| `lava` | `dna` | `campfire` | `smoke` |
-| `ripple` | `lightning` | `spiral` | `petals` |
-| `galaxy` | `zen` | `heartbeat` | `pendulum` |
-| `city` | `ocean` | `starfield` | `pulse` |
+| focused | Fuji Dawn Lake | calm | Aurora Cabin Snowfall |
+| debugging | Campfire Under Stars | experimental | Floating Islands |
+| minimal | Ganges Dawn | late-night | Moonlit Mausoleum |
+| polished | Sea Torii Sunset | intense | Slot Canyon Light |
+| sprint | Red Rock Outback Dusk | chaotic | Rainforest Falls Mist |
+
+The other scenes (Autumn Pagoda Maples, Desert Buttes Road, Desert Camp Milky Way, Golden Gate Fog, Orbit Window Earth, Rainforest River Canoe, Redwood Forest Light) are a `V` press away.
+
+**Drawing styles** (`M`): Auto (Photo for covers, Dots for scenes), Photo, Dots, Braille, CRT, ASCII, Duotone.
+
+> `moodwave visual <mode>` still sets the visual mode used by the non-interactive `moodwave play` renderer.
 
 ## Themes
 

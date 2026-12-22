@@ -9,12 +9,15 @@ package updater
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"os"
+	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
@@ -184,7 +187,7 @@ func findAsset(release *Release) (Asset, error) {
 	goarch := runtime.GOARCH
 	for _, asset := range release.Assets {
 		nameLower := strings.ToLower(asset.Name)
-		if strings.HasSuffix(nameLower, ".sha256") {
+		if strings.HasSuffix(nameLower, ".sha256") || strings.HasSuffix(nameLower, ".txt") {
 			continue
 		}
 		if strings.Contains(nameLower, goos) && strings.Contains(nameLower, goarch) {
@@ -192,6 +195,73 @@ func findAsset(release *Release) (Asset, error) {
 		}
 	}
 	return Asset{}, fmt.Errorf("no release binary found matching your OS/architecture (%s/%s)", goos, goarch)
+}
+
+// minBinarySize rejects obviously wrong downloads (error pages, empty
+// files). Real moodwave binaries are several megabytes.
+const minBinarySize = 1 << 20
+
+// publishedChecksum fetches "<asset>.sha256" from the release, if the
+// release publishes one, and returns the expected hex digest. ok is false
+// when the release has no checksum for this asset.
+func publishedChecksum(ctx context.Context, release *Release, asset Asset) (string, bool, error) {
+	var sumAsset *Asset
+	for i := range release.Assets {
+		if strings.EqualFold(release.Assets[i].Name, asset.Name+".sha256") {
+			sumAsset = &release.Assets[i]
+			break
+		}
+	}
+	if sumAsset == nil {
+		return "", false, nil
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, sumAsset.DownloadURL, nil)
+	if err != nil {
+		return "", false, err
+	}
+	resp, err := apiClient().Do(req)
+	if err != nil {
+		return "", false, fmt.Errorf("downloading checksum: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return "", false, fmt.Errorf("downloading checksum: status %s", resp.Status)
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 4096))
+	if err != nil {
+		return "", false, err
+	}
+	fields := strings.Fields(string(body)) // "<hex>  <filename>"
+	if len(fields) == 0 || len(fields[0]) != 64 {
+		return "", false, fmt.Errorf("checksum file for %s is malformed", asset.Name)
+	}
+	return fields[0], true, nil
+}
+
+// CleanupOld removes a leftover "<exe>.old" from a previous self-update
+// (Windows cannot delete a running executable, so the last update leaves
+// it behind). Safe to call on every start.
+func CleanupOld() {
+	exePath, err := os.Executable()
+	if err != nil {
+		return
+	}
+	if resolved, err := filepath.EvalSymlinks(exePath); err == nil {
+		exePath = resolved
+	}
+	_ = os.Remove(exePath + ".old")
+	_ = os.Remove(exePath + ".new")
+}
+
+// AutoUpdateAllowed reports whether this binary should update itself
+// automatically: only real release builds (not "dev" or source builds), and
+// only when not disabled by the caller's configuration.
+func AutoUpdateAllowed(enabled bool) bool {
+	v := strings.TrimPrefix(config.Version, "v")
+	if !enabled || v == "" || strings.Contains(v, "dev") {
+		return false
+	}
+	return splitVersion(v)[0] > 0
 }
 
 // Apply downloads the release asset matching the current platform and
@@ -231,29 +301,66 @@ func Apply(ctx context.Context, release *Release, progress func(string)) (string
 	if err != nil {
 		return "", fmt.Errorf("locating running executable: %w", err)
 	}
-
-	oldPath := exePath + ".old"
-	_ = os.Remove(oldPath)
-
-	if err := os.Rename(exePath, oldPath); err != nil {
-		return "", fmt.Errorf("renaming running binary: %w", err)
+	if resolved, err := filepath.EvalSymlinks(exePath); err == nil {
+		exePath = resolved
 	}
-
-	newFile, err := os.OpenFile(exePath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0755)
-	if err != nil {
-		_ = os.Rename(oldPath, exePath)
-		return "", fmt.Errorf("creating new binary file: %w", err)
+	if err := installTo(ctx, release, asset, resp.Body, exePath, report); err != nil {
+		return "", err
 	}
-
-	if _, err := io.Copy(newFile, resp.Body); err != nil {
-		newFile.Close()
-		_ = os.Rename(oldPath, exePath)
-		return "", fmt.Errorf("writing update to file: %w", err)
-	}
-	newFile.Close()
-
-	_ = os.Remove(oldPath)
-
 	report(fmt.Sprintf("Updated to %s", release.TagName))
 	return release.TagName, nil
+}
+
+// installTo writes the downloaded body to exePath: download to a temporary
+// file, verify size and checksum, then swap it in with rollback.
+func installTo(ctx context.Context, release *Release, asset Asset, body io.Reader, exePath string, report func(string)) error {
+	// Download next to the executable first, so a broken or partial
+	// download can never replace a working binary.
+	newPath := exePath + ".new"
+	_ = os.Remove(newPath)
+	newFile, err := os.OpenFile(newPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0755)
+	if err != nil {
+		return fmt.Errorf("creating new binary file: %w", err)
+	}
+	hasher := sha256.New()
+	written, err := io.Copy(io.MultiWriter(newFile, hasher), body)
+	newFile.Close()
+	if err != nil {
+		_ = os.Remove(newPath)
+		return fmt.Errorf("writing update to file: %w", err)
+	}
+	if written < minBinarySize {
+		_ = os.Remove(newPath)
+		return fmt.Errorf("downloaded file is too small (%d bytes) — not a moodwave binary", written)
+	}
+
+	// Verify against the published checksum.
+	report("Verifying checksum...")
+	if want, ok, err := publishedChecksum(ctx, release, asset); err != nil {
+		_ = os.Remove(newPath)
+		return err
+	} else if ok {
+		if got := hex.EncodeToString(hasher.Sum(nil)); !strings.EqualFold(got, want) {
+			_ = os.Remove(newPath)
+			return fmt.Errorf("checksum mismatch for %s: refusing to install", asset.Name)
+		}
+	}
+
+	// Swap: move the running binary aside (allowed even on Windows), move
+	// the verified download into place, and roll back if that fails.
+	oldPath := exePath + ".old"
+	_ = os.Remove(oldPath)
+	if err := os.Rename(exePath, oldPath); err != nil {
+		_ = os.Remove(newPath)
+		return fmt.Errorf("renaming running binary: %w", err)
+	}
+	if err := os.Rename(newPath, exePath); err != nil {
+		_ = os.Rename(oldPath, exePath)
+		_ = os.Remove(newPath)
+		return fmt.Errorf("installing new binary: %w", err)
+	}
+	// On Windows the old file is still in use by this process; it is
+	// cleaned up on the next run (see CleanupOld).
+	_ = os.Remove(oldPath)
+	return nil
 }

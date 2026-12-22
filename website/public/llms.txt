@@ -1,56 +1,47 @@
 # Moodwave CLI
-
-> Moodwave is a lightweight, terminal-native developer mood music companion. It scans your codebase, extracts cognitive and workspace signals, infers your coding mood profile across 10 developer states, and streams matching audio directly inside your shell.
+> Moodwave is a free, open-source (MIT) terminal music player for developers. It scans your codebase, infers one of 10 developer moods from code and git signals, and streams matching music in your terminal, with the song's album art or an animated scene filling the whole window.
 
 ## Key Information
-
 - **Website**: https://www.moodwave-cli.xyz/
+- **The player (screenshots, controls, styles)**: https://www.moodwave-cli.xyz/player
+- **Animated scenes gallery**: https://www.moodwave-cli.xyz/scenes
 - **Documentation**: https://www.moodwave-cli.xyz/docs
+- **Troubleshooting**: https://www.moodwave-cli.xyz/troubleshooting
 - **Changelog**: https://www.moodwave-cli.xyz/changelog
-- **Launch & Waitlist**: https://www.moodwave-cli.xyz/launch
 - **GitHub Repository**: https://github.com/Boredooms/Moodwave-CLI
+- **Latest version**: 2.1.0 (December 22, 2026)
 - **License**: MIT
-- **Primary Technologies**: Go (Bubble Tea TUI), Next.js (Website), yt-dlp, Jamendo API, Radio Browser API, mpv, ffplay, afplay
+- **Platforms**: Windows, macOS, Linux (amd64, arm64; Linux arm)
+- **Primary Technologies**: Go (Bubble Tea TUI), yt-dlp, ffplay / mpv / afplay, Radio Browser API, Jamendo API, Next.js (website)
 
 ## Core Capabilities
-
-1. **Workspace Mood Scanner**: Analyzes file compositions, TODO/FIXME density, git churn markers, and folder structure without reading proprietary code content.
-2. **Weighted Heuristics Mood Engine**: Maps cognitive signals to 10 distinct developer moods (`focused`, `calm`, `intense`, `chaotic`, `sprint`, `debugging`, `chill`, `late-night`, `flow`, `ambient`).
-3. **Multi-Source Audio Streaming**: Streams high-fidelity music from YouTube (via yt-dlp), Jamendo (Creative Commons catalog), and 30,000+ Internet Radio stations without requiring personal API keys.
-4. **Bubble Tea Terminal UI (TUI)**: Async message-driven architecture with 20+ dynamic terminal visualizers (fire, matrix, plasma, aurora, starfield, etc.) and 7 switchable color themes (Midnight, Dracula, Nord, Tokyo Night, Gruvbox, Catppuccin, Solarized).
-5. **Zero Dependencies & Self-Updating**: Single compiled static Go binary (~8 MB) for Windows, macOS, and Linux with built-in self-update mechanism (`moodwave update` or in-TUI key `U`).
+1. **Workspace Mood Scanner**: Analyzes file composition, TODO/FIXME density, comment density, git churn and folder structure. It reads metadata and signals, not your code's meaning, and nothing leaves your machine.
+2. **Mood Engine**: 13 weighted heuristic rules map signals to one of 10 moods: `focused`, `calm`, `intense`, `chaotic`, `experimental`, `minimal`, `polished`, `late-night`, `sprint`, `debugging`. Each mood has a target tempo range and tags used to pick music.
+3. **Multi-Source Streaming**: YouTube (via yt-dlp), Jamendo (Creative Commons) and Radio Browser internet radio. No API keys needed.
+4. **Full-Terminal Player (v2.1.0)**: album art or one of 17 animated scenes (from the MIT-licensed ascii-magic-art library) fills the terminal; six drawing styles (Photo, Dots, Braille, CRT, ASCII, Duotone); seven themes; full mouse support; seeking.
+5. **Self-Maintaining**: installs new Moodwave releases automatically (checksum-verified), refreshes yt-dlp when it is over 14 days old, and `moodwave doctor` checks and repairs ffplay, yt-dlp and updates in one run.
 
 ## Quick Installation
-
 ### Windows (PowerShell)
 ```powershell
 irm https://raw.githubusercontent.com/Boredooms/Moodwave-CLI/main/cli/scripts/install.ps1 | iex
 ```
-
 ### macOS & Linux
 ```bash
 curl -fsSL https://raw.githubusercontent.com/Boredooms/Moodwave-CLI/main/cli/scripts/install.sh | bash
 ```
 
 ## Essential CLI Commands
-
-- `moodwave` - Launch the interactive Bubble Tea TUI
-- `moodwave doctor` - Run diagnostic check for audio backends, terminal capabilities, and source connectivity
+- `moodwave` - Launch the interactive TUI
+- `moodwave doctor` - Check terminal, audio helpers, sources and updates, and apply safe fixes automatically (`--no-fix` to only report)
 - `moodwave init` - Initialize configuration and cache paths
-- `moodwave scan [path]` - Scan repository and show inferred mood metrics
-- `moodwave mood` - Display current mood profile and audio traits without re-scanning
-- `moodwave play` - Start streaming audio matched to current coding mood
-- `moodwave search <query>` - Search YouTube directly and play selected stream
-- `moodwave queue` - Show current recommendation queue
-- `moodwave next` - Skip to the next recommendation track
-- `moodwave status` - View active playback and CLI status
-- `moodwave theme <name>` - Switch visual color theme
-- `moodwave visual <mode>` - Switch terminal visualizer mode
-- `moodwave update` - Upgrade binary in place to the latest GitHub release
+- `moodwave scan [path]` - Scan a repository and show the inferred mood
+- `moodwave mood` - Show the current mood profile without re-scanning
+- `moodwave play` - Stream music matched to the current mood
+- `moodwave search <query>` - Search YouTube and play a result
+- `moodwave update` - Upgrade the binary in place to the latest release
 
-## Detailed Context & Full Documentation
-
-For full architecture diagrams, algorithm heuristics, source adapter specs, and environment variables, refer to:
-- [Full LLM Documentation](https://www.moodwave-cli.xyz/llms-full.txt)
-- [Web Documentation](https://www.moodwave-cli.xyz/docs)
-- [GitHub Releases](https://github.com/Boredooms/Moodwave-CLI/releases)
+## Detailed Context
+- [Full LLM documentation](https://www.moodwave-cli.xyz/llms-full.txt)
+- [Web documentation](https://www.moodwave-cli.xyz/docs)
+- [GitHub releases](https://github.com/Boredooms/Moodwave-CLI/releases)

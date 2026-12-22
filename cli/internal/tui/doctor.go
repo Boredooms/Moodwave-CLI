@@ -31,6 +31,12 @@ type DoctorCheck struct {
 	Detail   string
 	CanFix   bool
 	FixLabel string
+	// AutoFix marks fixes that are safe to apply without asking (installing a
+	// missing helper, updating yt-dlp, installing a verified Moodwave
+	// release). The doctor runs them by itself after the checks finish.
+	AutoFix bool
+	// Fix performs the repair and returns a short result ("updated to …").
+	Fix func() (string, error)
 }
 
 // DoctorModel is the Bubble Tea model for the doctor TUI.
@@ -44,9 +50,55 @@ type DoctorModel struct {
 	Quitting bool
 	FixingID int // index of check being fixed, -1 if none
 
+	// AutoFix applies every check's AutoFix repair automatically.
+	AutoFix bool
+
 	// Callbacks
 	RunChecks func() []DoctorCheck
-	FixCheck  func(idx int) error
+}
+
+// fixable reports whether c still needs (and supports) a repair.
+func (c DoctorCheck) fixable() bool {
+	return c.CanFix && c.Fix != nil && (c.Status == CheckFail || c.Status == CheckWarn)
+}
+
+// startFix begins repairing the first check matching want, or returns nil.
+func (m *DoctorModel) startFix(want func(DoctorCheck) bool) tea.Cmd {
+	if m.FixingID >= 0 {
+		return nil
+	}
+	for i, c := range m.Checks {
+		if c.fixable() && want(c) {
+			m.FixingID = i
+			m.Checks[i].Status = CheckFixing
+			label := c.FixLabel
+			if label == "" {
+				label = "Fixing"
+			}
+			m.Checks[i].Detail = label + "…"
+			return m.fixCheckCmd(i)
+		}
+	}
+	return nil
+}
+
+// RunAutoFixes applies all AutoFix repairs to checks without a terminal UI
+// (used when doctor output is piped) and returns the updated checks.
+func RunAutoFixes(checks []DoctorCheck) []DoctorCheck {
+	for i, c := range checks {
+		if !c.fixable() || !c.AutoFix {
+			continue
+		}
+		res, err := c.Fix()
+		if err != nil {
+			checks[i].Status = CheckFail
+			checks[i].Detail = "Fix failed: " + err.Error()
+			continue
+		}
+		checks[i].Status = CheckFixed
+		checks[i].Detail = res
+	}
+	return checks
 }
 
 // DoctorTickMsg advances the animation frame.
@@ -59,8 +111,9 @@ type DoctorChecksCompleteMsg struct {
 
 // DoctorFixCompleteMsg signals a fix attempt finished.
 type DoctorFixCompleteMsg struct {
-	Idx int
-	Err error
+	Idx    int
+	Result string
+	Err    error
 }
 
 // NewDoctorModel creates the doctor TUI model.
@@ -95,12 +148,13 @@ func (m DoctorModel) runChecksCmd() tea.Cmd {
 }
 
 func (m DoctorModel) fixCheckCmd(idx int) tea.Cmd {
+	fix := m.Checks[idx].Fix
 	return func() tea.Msg {
-		if m.FixCheck == nil {
-			return DoctorFixCompleteMsg{Idx: idx, Err: fmt.Errorf("no fix handler")}
+		if fix == nil {
+			return DoctorFixCompleteMsg{Idx: idx, Err: fmt.Errorf("no fix available")}
 		}
-		err := m.FixCheck(idx)
-		return DoctorFixCompleteMsg{Idx: idx, Err: err}
+		res, err := fix()
+		return DoctorFixCompleteMsg{Idx: idx, Result: res, Err: err}
 	}
 }
 
@@ -118,19 +172,30 @@ func (m DoctorModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case DoctorChecksCompleteMsg:
 		m.Checks = msg.Checks
 		m.Done = true
+		// Apply the safe repairs (updates, missing helpers) by themselves.
+		if m.AutoFix {
+			return m, m.startFix(func(c DoctorCheck) bool { return c.AutoFix })
+		}
 		return m, nil
 
 	case DoctorFixCompleteMsg:
 		if msg.Idx >= 0 && msg.Idx < len(m.Checks) {
 			if msg.Err == nil {
 				m.Checks[msg.Idx].Status = CheckFixed
-				m.Checks[msg.Idx].Detail = "Fixed successfully"
+				m.Checks[msg.Idx].Detail = msg.Result
+				if msg.Result == "" {
+					m.Checks[msg.Idx].Detail = "Fixed successfully"
+				}
 			} else {
 				m.Checks[msg.Idx].Status = CheckFail
 				m.Checks[msg.Idx].Detail = "Fix failed: " + msg.Err.Error()
 			}
 		}
 		m.FixingID = -1
+		// Continue with the next automatic repair, if any.
+		if m.AutoFix {
+			return m, m.startFix(func(c DoctorCheck) bool { return c.AutoFix })
+		}
 		return m, nil
 
 	case tea.KeyMsg:
@@ -140,18 +205,8 @@ func (m DoctorModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.Quitting = true
 			return m, tea.Quit
 		case "f":
-			// Fix the first fixable failed check
-			if m.FixingID >= 0 {
-				return m, nil // already fixing
-			}
-			for i, c := range m.Checks {
-				if c.CanFix && (c.Status == CheckFail || c.Status == CheckWarn) {
-					m.FixingID = i
-					m.Checks[i].Status = CheckFixing
-					m.Checks[i].Detail = "Installing..."
-					return m, m.fixCheckCmd(i)
-				}
-			}
+			// Fix the next fixable check (automatic or not).
+			return m, m.startFix(func(DoctorCheck) bool { return true })
 		case "enter":
 			if m.Done {
 				m.Quitting = true
@@ -379,10 +434,10 @@ func (m DoctorModel) renderStatusBar() string {
 // RunDoctor launches the doctor TUI. The caller provides:
 // - runChecks: function that performs all diagnostic checks and returns results
 // - fixCheck: function that attempts to fix a specific check by index
-func RunDoctor(runChecks func() []DoctorCheck, fixCheck func(idx int) error) error {
+func RunDoctor(runChecks func() []DoctorCheck, autoFix bool) error {
 	m := NewDoctorModel()
 	m.RunChecks = runChecks
-	m.FixCheck = fixCheck
+	m.AutoFix = autoFix
 	p := tea.NewProgram(m, tea.WithAltScreen())
 	_, err := p.Run()
 	return err

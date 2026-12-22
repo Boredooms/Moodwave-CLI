@@ -315,8 +315,10 @@ moodwave visual quiet
 | `minimal` | Status text only, no animation |
 | `quiet` | No visual panel at all |
 
-> In the interactive TUI, press `[V]` to cycle visualizers live. All modes
-> size themselves to the current terminal width and height.
+> These modes apply to the non-interactive `moodwave play` renderer. The
+> interactive TUI (v2.1.0+) shows the song's album art or one of 17 animated
+> scenes instead: press `[V]` to change the visual and `[M]` to change the
+> drawing style (see the keyboard table below).
 
 ---
 
@@ -350,21 +352,32 @@ moodwave play
 Run a complete system diagnostic.
 
 ```sh
-moodwave doctor
+moodwave doctor            # check and repair
+moodwave doctor --no-fix   # report only
 ```
 
 Checks:
 1. **System** — OS, architecture
-2. **Terminal** — TTY, color, unicode, animation support
-3. **Configuration** — config file and cache directory presence
-4. **Audio backends** — mpv, ffplay, afplay, vlc availability with install hints
-5. **Music sources** — live health check for each adapter
-6. **Cache** — entry count and limits
-7. **Session** — last scan age and mood
+2. **Terminal** — TTY, color support
+3. **Configuration** — config file presence
+4. **Audio** — `ffplay` and `mpv`; `yt-dlp` with its version, age, and whether Moodwave manages it
+5. **Updates** — whether a newer Moodwave release is available on GitHub
+6. **Music sources** — live health check for each adapter
+7. **Storage** — cache entry count, last scan age and mood
 
-In a TTY this runs as an interactive TUI. Press `[F]` to auto-fix a failing
-check — most commonly downloading a static `ffplay` build when no audio backend
-is available. In a non-TTY (piped/CI) context it falls back to plain text output.
+**Automatic repairs** (applied without asking unless `--no-fix` is given):
+
+| Problem | Repair |
+|---|---|
+| `ffplay` missing | Download a static build into Moodwave's cache |
+| `yt-dlp` missing | Download the official standalone build into Moodwave's cache |
+| `yt-dlp` older than 14 days | `yt-dlp -U` (package-manager installs print the command to use instead) |
+| Newer Moodwave release | Download, verify the published SHA-256 checksum, install in place |
+
+The Moodwave update is applied automatically only for release builds with
+`auto_update` enabled (the default). Otherwise it shows as a fix you can apply
+with `[F]`. `[F]` also applies any remaining manual fixes. In a non-TTY
+(piped/CI) context the same repairs run and the results print as plain text.
 
 ---
 
@@ -400,20 +413,39 @@ Theme Select, and Doctor.
 
 | Key | Context | Action |
 |---|---|---|
-| `↑` / `↓` | Anywhere | Navigate |
-| `Enter` | Anywhere | Select |
+| `↑` / `↓` | Menus and lists | Navigate |
+| `Enter` | Menus and lists | Select / play |
 | `Space` | Now Playing | Pause / resume |
+| `←` / `→` | Now Playing | Seek 10 seconds back / forward |
 | `N` | Now Playing | Next track |
 | `L` | Now Playing | Cycle repeat: off → one → all |
+| `V` / `Shift+S` | Home, Now Playing | Next / previous visual (album art → mood scene → every scene) |
+| `A` | Home, Now Playing | Back to the song's album art |
+| `M` / `Shift+M` | Home, Now Playing | Next / previous drawing style (Auto, Photo, Dots, Braille, CRT, ASCII, Duotone) |
+| `F` | Now Playing | Hide / show the playback panel |
 | `P` | Now Playing | Open Live Queue |
 | `O` | Now Playing / Queue | Open Personal Playlist |
+| `Tab` | Any screen | Back to the player while a song is loaded |
+| `Esc` | Now Playing | Back to the menu (music keeps playing) |
+| `X` | Now Playing | Stop playback |
 | `A` | Playlist views | Search and add a track |
 | `D` | Playlist views | Remove the selected track |
 | `C` | Personal Playlist | Clear the whole personal playlist |
-| `T` | Anywhere | Theme selector |
-| `V` | Anywhere | Cycle visualizer |
+| `T` | Home, Now Playing | Theme selector |
 | `U` | Home | Install available update |
-| `Q` / `Esc` | Anywhere | Back / quit |
+| `Q` | Anywhere | Quit |
+
+### Mouse
+
+| Action | Where | Effect |
+|---|---|---|
+| Hover | Menus, lists, buttons | Highlights the row or button; theme rows preview live |
+| Click | Menu rows, results, queue, themes, buttons | Select / play / press |
+| Click | Progress bar | Seek to that point (hovering shows the time) |
+| Click | Bare art in the player | Pause / resume |
+| Wheel | Player | Next / previous visual |
+| Wheel | Menus and lists | Move the selection |
+| Right-click | Player | Previous visual |
 
 ### Personal Playlist vs Live Queue
 

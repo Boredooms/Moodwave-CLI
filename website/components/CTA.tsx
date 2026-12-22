@@ -65,17 +65,27 @@ export default function CTA({ version = "v1.0.1" }: { version?: string }) {
             <span className="font-mono text-sm text-white">moodwave</span>
             <span className="font-mono text-xs text-[#333]">{version}</span>
           </div>
-          <div className="flex items-center gap-6">
+          <nav aria-label="Footer" className="flex flex-wrap items-center justify-center gap-x-6 gap-y-2">
             {[
-              { href: "https://github.com/Boredooms/Moodwave-CLI", label: "GitHub" },
-              { href: "https://github.com/Boredooms/Moodwave-CLI/releases", label: "Releases" },
-              { href: "https://github.com/Boredooms/Moodwave-CLI/blob/main/docs/commands.md", label: "Docs" },
+              { href: "/player", label: "Player" },
+              { href: "/scenes", label: "Scenes" },
+              { href: "/docs", label: "Docs" },
+              { href: "/troubleshooting", label: "Troubleshooting" },
+              { href: "/changelog", label: "Changelog" },
+              { href: "https://github.com/Boredooms/Moodwave-CLI", label: "GitHub", external: true },
+              { href: "https://github.com/Boredooms/Moodwave-CLI/releases", label: "Releases", external: true },
             ].map((l) => (
-              <a key={l.href} href={l.href} target="_blank" rel="noopener noreferrer" className="font-mono text-xs text-[#444] hover:text-[#888] transition-colors">
+              <a
+                key={l.href}
+                href={l.href}
+                target={l.external ? "_blank" : undefined}
+                rel={l.external ? "noopener noreferrer" : undefined}
+                className="font-mono text-xs text-[#8a8a8a] hover:text-white transition-colors"
+              >
                 {l.label}
               </a>
             ))}
-          </div>
+          </nav>
           <span className="font-mono text-xs text-[#333]">MIT License</span>
         </div>
       </footer>

@@ -63,7 +63,7 @@ export default async function Image() {
               backgroundColor: "#10b981",
             }}
           />
-          v2.0.0 is Live · Open Source CLI
+          v2.1.0 is Live · Open Source CLI
         </div>
 
         {/* Main Logo & Title */}

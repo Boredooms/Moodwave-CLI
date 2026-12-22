@@ -1435,7 +1435,16 @@ func (a *App) cmdDoctor() error {
 				Status:   tui.CheckFail,
 				Detail:   "Not installed — required for audio playback",
 				CanFix:   true,
-				FixLabel: "Auto-download ffplay",
+				AutoFix:  true,
+				FixLabel: "Downloading ffplay",
+				Fix: func() (string, error) {
+					ctx, cancel := context.WithTimeout(a.ctx, 5*time.Minute)
+					defer cancel()
+					if _, err := playback.InstallFFplay(ctx, nil); err != nil {
+						return "", err
+					}
+					return "Installed ffplay", nil
+				},
 			})
 		}
 
@@ -1449,24 +1458,11 @@ func (a *App) cmdDoctor() error {
 			})
 		}
 
-		// Check yt-dlp
-		if _, err := findExecutable("yt-dlp"); err == nil {
-			checks = append(checks, tui.DoctorCheck{
-				Category: "Audio",
-				Label:    "yt-dlp",
-				Status:   tui.CheckPass,
-				Detail:   "YouTube stream resolver available",
-			})
-		} else {
-			checks = append(checks, tui.DoctorCheck{
-				Category: "Audio",
-				Label:    "yt-dlp",
-				Status:   tui.CheckFail,
-				Detail:   "Not found — required for YouTube playback",
-				CanFix:   true,
-				FixLabel: "Auto-download yt-dlp",
-			})
-		}
+		// Check yt-dlp: present, and recent enough to still work with YouTube.
+		checks = append(checks, a.ytDlpCheck())
+
+		// ── Updates ──
+		checks = append(checks, a.selfUpdateCheck())
 
 		// ── Music Sources ──
 		registry := a.buildSourceRegistry()
@@ -1530,29 +1526,16 @@ func (a *App) cmdDoctor() error {
 		return checks
 	}
 
-	fixCheck := func(idx int) error {
-		checks := runChecks()
-		if idx >= len(checks) {
-			return fmt.Errorf("invalid check index")
-		}
-
-		check := checks[idx]
-		switch check.Label {
-		case "ffplay":
-			ctx, cancel := context.WithTimeout(a.ctx, 5*time.Minute)
-			defer cancel()
-			_, err := playback.InstallFFplay(ctx, nil)
-			return err
-		case "yt-dlp":
-			return installYtDlp(a.ctx)
-		default:
-			return fmt.Errorf("no auto-fix available for: %s", check.Label)
-		}
-	}
+	// `moodwave doctor --no-fix` only reports; by default the safe repairs
+	// (missing helpers, yt-dlp and Moodwave updates) are applied.
+	autoFix := !hasArg("--no-fix") && !hasArg("--check")
 
 	// If not a TTY, fall back to plain text output
 	if !a.caps.IsTTY {
 		checks := runChecks()
+		if autoFix {
+			checks = tui.RunAutoFixes(checks)
+		}
 		fmt.Printf("\nMoodwave Doctor\n%s\n\n", strings.Repeat("═", 50))
 		currentCat := ""
 		for _, c := range checks {
@@ -1580,7 +1563,115 @@ func (a *App) cmdDoctor() error {
 		return nil
 	}
 
-	return tui.RunDoctor(runChecks, fixCheck)
+	return tui.RunDoctor(runChecks, autoFix)
+}
+
+// hasArg reports whether flag appears on the command line.
+func hasArg(flag string) bool {
+	for _, a := range os.Args[1:] {
+		if a == flag {
+			return true
+		}
+	}
+	return false
+}
+
+// ytDlpCheck reports whether yt-dlp is installed and current, with a repair
+// that installs or updates it.
+func (a *App) ytDlpCheck() tui.DoctorCheck {
+	path, managed, ok := sources.FindYtDlp()
+	if !ok {
+		return tui.DoctorCheck{
+			Category: "Audio", Label: "yt-dlp", Status: tui.CheckFail,
+			Detail: "Not found — required for YouTube playback",
+			CanFix: true, AutoFix: true, FixLabel: "Downloading yt-dlp",
+			Fix: func() (string, error) {
+				if err := installYtDlp(a.ctx); err != nil {
+					return "", err
+				}
+				if p, _, ok := sources.FindYtDlp(); ok {
+					if v, err := sources.YtDlpVersion(a.ctx, p); err == nil {
+						return "Installed yt-dlp " + v, nil
+					}
+				}
+				return "Installed yt-dlp", nil
+			},
+		}
+	}
+	where := "system"
+	if managed {
+		where = "managed by Moodwave"
+	}
+	version, err := sources.YtDlpVersion(a.ctx, path)
+	if err != nil {
+		return tui.DoctorCheck{
+			Category: "Audio", Label: "yt-dlp", Status: tui.CheckWarn,
+			Detail: "Found but did not run: " + err.Error(),
+			CanFix: managed, AutoFix: managed, FixLabel: "Re-downloading yt-dlp",
+			Fix: func() (string, error) {
+				if err := installYtDlp(a.ctx); err != nil {
+					return "", err
+				}
+				return "Re-installed yt-dlp", nil
+			},
+		}
+	}
+	update := func() (string, error) {
+		v, err := sources.UpdateYtDlpNow(a.ctx, path)
+		if err != nil {
+			return "", err
+		}
+		return "Updated to yt-dlp " + v, nil
+	}
+	if sources.YtDlpStale(version) {
+		age, _ := sources.YtDlpAge(version)
+		return tui.DoctorCheck{
+			Category: "Audio", Label: "yt-dlp", Status: tui.CheckWarn,
+			Detail: fmt.Sprintf("%s is %d days old (%s) — old copies stop working with YouTube", version, int(age.Hours()/24), where),
+			CanFix: true, AutoFix: true, FixLabel: "Updating yt-dlp",
+			Fix: update,
+		}
+	}
+	return tui.DoctorCheck{
+		Category: "Audio", Label: "yt-dlp", Status: tui.CheckPass,
+		Detail: fmt.Sprintf("%s (%s)", version, where),
+	}
+}
+
+// selfUpdateCheck compares this binary with the latest GitHub release, with a
+// repair that installs the verified release in place.
+func (a *App) selfUpdateCheck() tui.DoctorCheck {
+	current := "v" + strings.TrimPrefix(config.Version, "v")
+	ctx, cancel := context.WithTimeout(a.ctx, 10*time.Second)
+	defer cancel()
+	res, err := updater.CheckLatest(ctx)
+	if err != nil {
+		return tui.DoctorCheck{
+			Category: "Updates", Label: "Moodwave", Status: tui.CheckWarn,
+			Detail: current + " — could not reach GitHub to check for updates",
+		}
+	}
+	if !res.Available {
+		return tui.DoctorCheck{
+			Category: "Updates", Label: "Moodwave", Status: tui.CheckPass,
+			Detail: current + " — up to date",
+		}
+	}
+	release := res.Release
+	return tui.DoctorCheck{
+		Category: "Updates", Label: "Moodwave", Status: tui.CheckWarn,
+		Detail: fmt.Sprintf("%s → v%s available", current, res.LatestVersion),
+		CanFix: true, AutoFix: updater.AutoUpdateAllowed(a.cfg.AutoUpdate), FixLabel: "Installing v" + res.LatestVersion,
+		Fix: func() (string, error) {
+			uctx, cancel := context.WithTimeout(a.ctx, 5*time.Minute)
+			defer cancel()
+			v, err := updater.Apply(uctx, release, nil)
+			if err != nil {
+				return "", err
+			}
+			return "Updated to " + v + " — restart moodwave to use it", nil
+		},
+	}
 }
 
 // ──────────────────────────────────────────────────────────────────────────────
@@ -1770,6 +1861,8 @@ func (a *App) cmdWelcome() error {
 		}
 	}
 
+	updater.CleanupOld()
+	tui.AutoUpdateEnabled = updater.AutoUpdateAllowed(a.cfg.AutoUpdate)
 	err := tui.Run(moodLabel, moodEmoji, confidence, func(action, args string) {
 		switch action {
 		case "doctor":

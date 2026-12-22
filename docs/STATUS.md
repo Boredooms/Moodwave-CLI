@@ -1,8 +1,8 @@
 # Moodwave CLI — Status
 
-**Current phase: v2.0.0 — Terminal Rebuild**
+**Current phase: v2.1.0 — The Art Update**
 **Build status: ✓ Compiles, vets, and tests clean on Windows / macOS / Linux**
-**Last updated: 2026-08-03**
+**Last updated: 2026-12-22**
 
 ---
 
@@ -83,11 +83,13 @@ project size, and CI presence. ✅
 | Feature | Status |
 |---------|--------|
 | Bubble Tea TUI (async, non-blocking) | ✅ |
-| 24 terminal visualizers | ✅ |
-| Doom-style cellular-automaton fire | ✅ |
+| Full-terminal album art (YouTube covers, generated fallback) | ✅ |
+| 17 animated scenes (ascii-magic-art), mood-matched, seamless loops | ✅ |
+| 6 drawing styles: Photo, Dots, Braille, CRT, ASCII, Duotone | ✅ |
+| Glass playback panel, clickable seek bar, labelled buttons | ✅ |
+| Mouse: hover, click, click-to-seek, wheel, right-click | ✅ |
 | Dynamic sizing to terminal dimensions | ✅ |
-| 7 TUI themes + live preview selector | ✅ |
-| Hand-drawn animated pixel pet (Home / Search) | ✅ |
+| 7 TUI themes restyling every screen + live preview selector | ✅ |
 | ASCII banner renderer | ✅ |
 | ANSI color + monochrome fallback | ✅ |
 | Unicode + ASCII fallback | ✅ |

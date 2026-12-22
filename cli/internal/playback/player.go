@@ -93,6 +93,11 @@ func NewController(backendOverride string) (*Controller, error) {
 // Play starts playing the stream at the given URL.
 // If something is already playing, it is stopped first.
 func (c *Controller) Play(ctx context.Context, streamURL, title, artist string) error {
+	return c.PlayAt(ctx, streamURL, title, artist, 0)
+}
+
+// PlayAt is Play starting startSec seconds into the stream (used for seeking).
+func (c *Controller) PlayAt(ctx context.Context, streamURL, title, artist string, startSec float64) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
@@ -102,7 +107,7 @@ func (c *Controller) Play(ctx context.Context, streamURL, title, artist string) 
 	// Start new playback.
 	playCtx, cancel := context.WithCancel(ctx)
 	stderrBuf := &tailBuffer{}
-	cmd, err := c.backend.Start(playCtx, streamURL, stderrBuf)
+	cmd, err := c.backend.Start(playCtx, streamURL, startSec, stderrBuf)
 	if err != nil {
 		cancel()
 		c.status = Status{
@@ -130,10 +135,18 @@ func (c *Controller) Play(ctx context.Context, streamURL, title, artist string) 
 		c.mu.Lock()
 		defer c.mu.Unlock()
 		if c.status.State == StatePlaying {
-			if err != nil {
+			tail := strings.TrimSpace(stderrBuf.String())
+			switch {
+			case err != nil:
 				c.status.State = StateError
-				c.status.Error = fmt.Sprintf("%v: %s", err, strings.TrimSpace(stderrBuf.String()))
-			} else {
+				c.status.Error = fmt.Sprintf("%v: %s", err, tail)
+			case strings.Contains(tail, streamErrorMarker):
+				// The player exited cleanly only because our downloader
+				// closed its input after a failure — that is an error,
+				// not a finished track.
+				c.status.State = StateError
+				c.status.Error = tail
+			default:
 				c.status.State = StateStopped
 			}
 		}
@@ -210,7 +223,8 @@ func (c *Controller) BackendName() string {
 type Backend interface {
 	Name() string
 	// Start launches the backend with the given stream URL.
-	Start(ctx context.Context, streamURL string, stderr io.Writer) (*exec.Cmd, error)
+	// startSec is where to begin, in seconds (0 = from the start).
+	Start(ctx context.Context, streamURL string, startSec float64, stderr io.Writer) (*exec.Cmd, error)
 	// Pause sends a pause signal (best-effort).
 	Pause(cmd *exec.Cmd)
 	// Resume sends a resume signal (best-effort).
@@ -337,8 +351,9 @@ func (b *mpvBackend) Available() bool {
 	return err == nil
 }
 
-func (b *mpvBackend) Start(ctx context.Context, streamURL string, stderr io.Writer) (*exec.Cmd, error) {
+func (b *mpvBackend) Start(ctx context.Context, streamURL string, startSec float64, stderr io.Writer) (*exec.Cmd, error) {
 	cmd := exec.CommandContext(ctx, "mpv",
+		fmt.Sprintf("--start=%.1f", startSec),
 		"--no-video",
 		"--no-terminal",
 		"--quiet",
@@ -389,21 +404,45 @@ func (b *ffplayBackend) Available() bool {
 	return false
 }
 
-func streamURLToWriter(ctx context.Context, streamURL string, w io.WriteCloser, isStatic bool) {
+// streamErrorMarker prefixes lines streamURLToWriter writes to the backend's
+// stderr buffer when the download itself failed. ffplay exits cleanly when its
+// stdin closes, so without this marker a failed download looks exactly like a
+// track that finished, and the player silently skips to the next song.
+const streamErrorMarker = "moodwave-stream:"
+
+// youtubeChunkSize is the Range window used for googlevideo URLs. YouTube
+// throttles or rejects very large open-ended requests; yt-dlp avoids that
+// with ~10 MB chunks and so do we.
+const youtubeChunkSize = 9 << 20
+
+func streamURLToWriter(ctx context.Context, streamURL string, w io.WriteCloser, isStatic bool, report io.Writer) {
 	defer w.Close()
+
+	fail := func(format string, a ...interface{}) {
+		if report != nil {
+			fmt.Fprintf(report, "%s %s\n", streamErrorMarker, fmt.Sprintf(format, a...))
+		}
+	}
 
 	client := &http.Client{
 		Timeout: 30 * time.Second,
 	}
 
+	chunked := strings.Contains(streamURL, "googlevideo.com")
 	downloaded := int64(0)
-	retries := 15
+	total := int64(-1) // unknown until the first Content-Range
+	failures := 0
+	const maxFailures = 8
 
-	for i := 0; i < retries; i++ {
+	for failures < maxFailures {
 		select {
 		case <-ctx.Done():
 			return
 		default:
+		}
+
+		if chunked && total >= 0 && downloaded >= total {
+			return // whole file delivered
 		}
 
 		req, err := http.NewRequestWithContext(ctx, "GET", streamURL, nil)
@@ -412,27 +451,58 @@ func streamURLToWriter(ctx context.Context, streamURL string, w io.WriteCloser, 
 		}
 
 		req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/115.0.0.0 Safari/537.36")
-		if isStatic && downloaded > 0 {
+		switch {
+		case chunked:
+			req.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", downloaded, downloaded+youtubeChunkSize-1))
+		case isStatic && downloaded > 0:
 			req.Header.Set("Range", fmt.Sprintf("bytes=%d-", downloaded))
 		}
 
 		resp, err := client.Do(req)
 		if err != nil {
+			failures++
 			time.Sleep(1 * time.Second)
 			continue
 		}
 
 		if resp.StatusCode != 200 && resp.StatusCode != 206 {
 			resp.Body.Close()
-			if resp.StatusCode == 403 {
-				// Expired signature / Forbidden, stop retry
+			if chunked && resp.StatusCode == http.StatusRequestedRangeNotSatisfiable && downloaded > 0 {
+				return // asked past the end of the file
+			}
+			if resp.StatusCode == 403 || resp.StatusCode == 404 || resp.StatusCode == 410 {
+				// Expired signature / forbidden: retrying the same URL is
+				// pointless. Tell the controller so the track is re-resolved.
+				fail("HTTP %d from stream server (link expired or blocked)", resp.StatusCode)
 				return
 			}
+			failures++
 			time.Sleep(1 * time.Second)
 			continue
 		}
 
+		if chunked {
+			// Content-Range: bytes 0-9437183/4123456
+			if cr := resp.Header.Get("Content-Range"); cr != "" {
+				if i := strings.LastIndex(cr, "/"); i >= 0 {
+					var t int64
+					if _, err := fmt.Sscanf(cr[i+1:], "%d", &t); err == nil {
+						total = t
+					}
+				}
+			} else if resp.StatusCode == 200 {
+				// Server ignored Range and is sending the whole file.
+				chunked = false
+				if downloaded > 0 {
+					resp.Body.Close()
+					fail("server does not support resuming")
+					return
+				}
+			}
+		}
+
 		buf := make([]byte, 32*1024)
+		readOK := true
 		for {
 			select {
 			case <-ctx.Done():
@@ -449,35 +519,54 @@ func streamURLToWriter(ctx context.Context, streamURL string, w io.WriteCloser, 
 				}
 				if writeErr != nil {
 					resp.Body.Close()
-					return
+					return // player closed its end (stopped/skipped)
 				}
 			}
 			if readErr != nil {
 				resp.Body.Close()
 				if readErr == io.EOF {
-					return
+					break
 				}
-				break // network/read error, break to reconnect
+				readOK = false // network/read error, reconnect
+				break
 			}
 		}
 
+		if readOK {
+			if chunked {
+				if total < 0 {
+					return // no length info: nothing more to ask for
+				}
+				continue // next chunk, no delay
+			}
+			return
+		}
+		failures++
 		time.Sleep(500 * time.Millisecond)
 	}
+	fail("download kept failing; giving up")
 }
 
-func (b *ffplayBackend) Start(ctx context.Context, streamURL string, stderr io.Writer) (*exec.Cmd, error) {
+func (b *ffplayBackend) Start(ctx context.Context, streamURL string, startSec float64, stderr io.Writer) (*exec.Cmd, error) {
 	ffplayPath := findFFplay()
 	isStatic := strings.Contains(streamURL, "googlevideo.com") || strings.Contains(streamURL, "jamendo.com") || strings.Contains(streamURL, "storage.jamendo.com")
 
 	// For static/signed URLs (YouTube, Jamendo), pipe through our HTTP streamer
 	// to handle auth headers, retries, and resume properly
+	// -ss makes ffplay skip to that position. On a piped (stdin) stream it
+	// reads and discards up to it, which is quick for audio-only m4a.
+	seek := []string{}
+	if startSec > 0.5 {
+		seek = []string{"-ss", fmt.Sprintf("%.1f", startSec)}
+	}
+
 	if isStatic {
-		args := []string{
+		args := append(append([]string{}, seek...),
 			"-nodisp",
 			"-autoexit",
 			"-infbuf",
 			"-loglevel", "quiet",
-		}
+		)
 		// On macOS, force CoreAudio output for spatial audio support
 		if runtime.GOOS == "darwin" {
 			args = append(args, "-audio_buffer_size", "4096")
@@ -498,13 +587,13 @@ func (b *ffplayBackend) Start(ctx context.Context, streamURL string, stderr io.W
 			return nil, fmt.Errorf("failed to start ffplay: %w", err)
 		}
 
-		go streamURLToWriter(ctx, streamURL, pipe, isStatic)
+		go streamURLToWriter(ctx, streamURL, pipe, isStatic, stderr)
 
 		return ffplayCmd, nil
 	}
 
 	// For non-static URLs (radio streams, etc.), use ffplay's built-in HTTP with reconnect
-	args := []string{
+	args := append(append([]string{}, seek...),
 		"-nodisp",
 		"-autoexit",
 		"-infbuf",
@@ -514,7 +603,7 @@ func (b *ffplayBackend) Start(ctx context.Context, streamURL string, stderr io.W
 		"-reconnect_streamed", "1",
 		"-reconnect_delay_max", "5",
 		"-user_agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/115.0.0.0 Safari/537.36",
-	}
+	)
 	if runtime.GOOS == "darwin" {
 		args = append(args, "-audio_buffer_size", "4096")
 	}
@@ -543,7 +632,7 @@ func (b *afplayBackend) Available() bool {
 	return err == nil
 }
 
-func (b *afplayBackend) Start(ctx context.Context, streamURL string, stderr io.Writer) (*exec.Cmd, error) {
+func (b *afplayBackend) Start(ctx context.Context, streamURL string, startSec float64, stderr io.Writer) (*exec.Cmd, error) {
 	// afplay only handles local files — for HTTP streams, we pipe through ffmpeg → afplay
 	// ffmpeg decodes the stream, afplay plays raw PCM through CoreAudio (spatial audio support)
 	isStream := strings.HasPrefix(streamURL, "http://") || strings.HasPrefix(streamURL, "https://")
@@ -567,6 +656,7 @@ func (b *afplayBackend) Start(ctx context.Context, streamURL string, stderr io.W
 			"-reconnect", "1",
 			"-reconnect_at_eof", "1",
 			"-reconnect_streamed", "1",
+			"-ss", fmt.Sprintf("%.1f", startSec),
 			"-i", streamURL,
 			"-f", "s16le",    // raw PCM
 			"-acodec", "pcm_s16le",
@@ -641,7 +731,7 @@ func (b *windowsMediaBackend) Available() bool {
 	return err == nil
 }
 
-func (b *windowsMediaBackend) Start(ctx context.Context, streamURL string, stderr io.Writer) (*exec.Cmd, error) {
+func (b *windowsMediaBackend) Start(ctx context.Context, streamURL string, startSec float64, stderr io.Writer) (*exec.Cmd, error) {
 	// Use PowerShell with WPF dispatcher pump for network audio streaming
 	psScript := fmt.Sprintf(`
 [System.Reflection.Assembly]::LoadWithPartialName('PresentationCore') | Out-Null
@@ -649,12 +739,13 @@ $synth = New-Object System.Windows.Media.MediaPlayer
 $synth.Open([System.Uri]::new('%s'))
 Start-Sleep -Milliseconds 2000
 $synth.Play()
+$synth.Position = [TimeSpan]::FromSeconds(%.1f)
 Register-ObjectEvent $synth MediaFailed -Action { Write-Error $EventArgs.ErrorException.Message; exit 1 } | Out-Null
 while ($synth.Position -lt $synth.NaturalDuration.TimeSpan -or $synth.NaturalDuration.HasTimeSpan -eq $false) {
     Start-Sleep -Milliseconds 500
     [System.Windows.Threading.Dispatcher]::CurrentDispatcher.Invoke([System.Windows.Threading.DispatcherPriority]::Background, [System.Action]{})
 }
-`, strings.ReplaceAll(streamURL, "'", "''"))
+`, strings.ReplaceAll(streamURL, "'", "''"), startSec)
 
 	cmd := exec.CommandContext(ctx, "powershell",
 		"-NonInteractive",

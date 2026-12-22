@@ -3,11 +3,12 @@
 import { useState } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 
-export default function Nav({ version = "v2.0.0" }: { version?: string }) {
+export default function Nav({ version = "v2.1.0" }: { version?: string }) {
   const [menuOpen, setMenuOpen] = useState(false);
 
   const links = [
     { href: "/#how-it-works", label: "How it works" },
+    { href: "/player", label: "Player" },
     { href: "/#install", label: "Install" },
     { href: "/docs", label: "Docs" },
     { href: "/changelog", label: "Changelog" },

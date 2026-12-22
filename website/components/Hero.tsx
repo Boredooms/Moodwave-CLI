@@ -43,21 +43,22 @@ export default function Hero({ version = "v1.0.1" }: { version?: string }) {
               className="font-mono font-semibold text-white mb-6"
               style={{ fontSize: "clamp(2.2rem, 5vw, 4rem)", lineHeight: 1.05, letterSpacing: "-0.03em" }}
             >
-              <SplitText text="It scans." by="chars" delay={0.2} stagger={0.05} direction="down" />
+              <SplitText text="It scans." by="chars" delay={0.2} stagger={0.05} direction="down" />{" "}
               <br />
-              <SplitText text="It infers." by="chars" delay={0.65} stagger={0.05} direction="down" />
+              <SplitText text="It infers." by="chars" delay={0.65} stagger={0.05} direction="down" />{" "}
               <br />
               <SplitText text="It plays." by="chars" delay={1.1} stagger={0.05} direction="down" />
             </h1>
 
-            <FadeIn delay={1.5}>
-              <p className="text-[#666] max-w-md mb-10 leading-relaxed" style={{ fontSize: "1.1rem" }}>
-                Moodwave reads your repository, detects your working mood from code signals,
-                and streams perfectly matched music right in your terminal.
-              </p>
-            </FadeIn>
+            {/* Rendered visible from the first paint: this paragraph is the
+                page's Largest Contentful Paint element, and hiding it behind
+                an entrance animation pushed LCP past 5 s. */}
+            <p className="text-[#666] max-w-md mb-10 leading-relaxed" style={{ fontSize: "1.1rem" }}>
+              Moodwave reads your repository, detects your working mood from code signals,
+              and streams perfectly matched music right in your terminal.
+            </p>
 
-            <FadeIn delay={1.6} y={15} className="w-full min-w-0">
+            <FadeIn delay={0.5} y={15} className="w-full min-w-0">
               <div className="space-y-3 max-w-lg w-full min-w-0">
                 <CommandBlock
                   label="macOS / Linux"
@@ -71,7 +72,7 @@ export default function Hero({ version = "v1.0.1" }: { version?: string }) {
               </div>
             </FadeIn>
 
-            <FadeIn delay={1.7}>
+            <FadeIn delay={0.6}>
               <div className="mt-8 flex items-center gap-6">
                 <a
                   href="https://github.com/Boredooms/Moodwave-CLI"

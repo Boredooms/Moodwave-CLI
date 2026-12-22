@@ -86,9 +86,9 @@ const commandGroups = [
     icon: Rocket,
     commands: [
       { cmd: "moodwave init", desc: "Create config file and cache directories. Run once after install." },
-      { cmd: "moodwave doctor", desc: "Diagnose terminal, config, audio backends, and music source connectivity." },
+      { cmd: "moodwave doctor", desc: "Check terminal, config, audio helpers, music sources and updates — and automatically install missing helpers and update yt-dlp and Moodwave." },
       { cmd: "moodwave", desc: "Launch the interactive TUI — scan, search, play, and manage playlists." },
-      { cmd: "moodwave update", desc: "Check for and install the latest release in place. Also runs automatically in the TUI." },
+      { cmd: "moodwave update", desc: "Install the latest release in place now. The TUI also installs new releases automatically in the background (checksum-verified)." },
     ],
   },
   {
@@ -118,7 +118,7 @@ const commandGroups = [
     icon: Stethoscope,
     commands: [
       { cmd: "moodwave status", desc: "Show version, config paths, last mood, and playback state." },
-      { cmd: "moodwave doctor", desc: "Full diagnostic pass with a one-key auto-fix for missing audio backends." },
+      { cmd: "moodwave doctor --no-fix", desc: "Report only: run every check without installing or updating anything." },
     ],
   },
 ];
@@ -131,12 +131,12 @@ const envVars = [
   { name: "MOODWAVE_BACKEND", desc: "Force a specific audio backend" },
   { name: "MOODWAVE_VOLUME", desc: "Volume, 0–100" },
   { name: "MOODWAVE_DEBUG=1", desc: "Enable debug logging" },
+  { name: "MOODWAVE_NO_AUTO_UPDATE=1", desc: "Turn off automatic Moodwave and yt-dlp updates" },
   { name: "JAMENDO_CLIENT_ID", desc: "Enable the Jamendo source" },
 ];
 
 export default function Docs() {
   const [activePlatform, setActivePlatform] = useState("windows");
-  const current = platforms.find((p) => p.id === activePlatform)!;
 
   return (
     <div style={{ background: "#080808", minHeight: "100vh", color: "#ffffff", paddingBottom: "100px", position: "relative" }}>
@@ -159,7 +159,7 @@ export default function Docs() {
         style={{ background: "radial-gradient(ellipse at center top, rgba(255,255,255,0.02) 0%, transparent 70%)" }}
       />
 
-      <Nav version="v2.0.0" />
+      <Nav version="v2.1.0" />
 
       {/* Hero */}
       <section className="relative pt-28 md:pt-32 pb-12 md:pb-16 overflow-hidden border-b border-white/[0.05]">
@@ -188,12 +188,15 @@ export default function Docs() {
 
           {/* Platform tabs — wraps on mobile instead of overflowing */}
           <FadeIn delay={0.1}>
-            <div className="flex flex-wrap gap-2 mb-8">
+            <div role="tablist" aria-label="Platform" className="flex flex-wrap gap-2 mb-8">
               {platforms.map((p) => {
                 const Icon = p.icon;
                 return (
                   <button
                     key={p.id}
+                    role="tab"
+                    aria-selected={activePlatform === p.id}
+                    aria-controls={`platform-${p.id}`}
                     onClick={() => setActivePlatform(p.id)}
                     className={`flex items-center gap-2 font-mono text-xs px-4 py-2.5 rounded-lg border transition-colors duration-200 cursor-pointer ${
                       activePlatform === p.id
@@ -209,7 +212,19 @@ export default function Docs() {
             </div>
           </FadeIn>
 
-          <div className="grid lg:grid-cols-2 gap-8 lg:gap-10 w-full min-w-0">
+          {/* All three platform panels are in the HTML (inactive ones are
+              hidden), so every platform's install steps can be indexed and
+              read by tools that fetch the page without running JavaScript. */}
+          {platforms.map((current) => (
+          <div
+            key={current.id}
+            id={`platform-${current.id}`}
+            role="tabpanel"
+            aria-label={`${current.label} setup`}
+            hidden={current.id !== activePlatform}
+            className={`${current.id === activePlatform ? "grid" : "hidden"} lg:grid-cols-2 gap-8 lg:gap-10 w-full min-w-0`}
+          >
+            <h3 className="sr-only">{current.label} installation</h3>
             <FadeIn delay={0.15} className="w-full min-w-0">
               <div className="space-y-6 w-full min-w-0">
                 <div>
@@ -253,12 +268,13 @@ export default function Docs() {
                     Verify everything is working after install:
                   </p>
                   <div className="mt-2">
-                    <CommandBlock prompt={activePlatform === "windows" ? "PS>" : "$"} command="moodwave doctor" />
+                    <CommandBlock prompt={current.id === "windows" ? "PS>" : "$"} command="moodwave doctor" />
                   </div>
                 </div>
               </div>
             </FadeIn>
           </div>
+          ))}
         </div>
       </section>
 
@@ -316,6 +332,28 @@ export default function Docs() {
                   </tbody>
                 </table>
               </div>
+            </div>
+          </FadeIn>
+
+          {/* Player, updates and help */}
+          <FadeIn delay={0.3}>
+            <div className="mt-10 grid md:grid-cols-3 gap-4">
+              <a href="/player" className="group border border-white/[0.07] rounded-xl bg-white/[0.01] hover:bg-white/[0.03] p-5 md:p-6 transition-colors">
+                <h3 className="font-mono text-sm font-semibold text-white mb-2">Using the player →</h3>
+                <p className="text-xs text-[#666] leading-relaxed">Album art, 17 scenes, six drawing styles, themes, every key and mouse action, with screenshots.</p>
+              </a>
+              <div className="border border-white/[0.07] rounded-xl bg-white/[0.01] p-5 md:p-6">
+                <h3 className="font-mono text-sm font-semibold text-white mb-2">Automatic updates</h3>
+                <p className="text-xs text-[#666] leading-relaxed">
+                  On start, Moodwave installs any newer release in the background after verifying its SHA-256
+                  checksum (it runs from the next launch) and refreshes its yt-dlp copy when it is over 14 days old.
+                  Turn off with <code className="text-[#999]">&quot;auto_update&quot;: false</code> or <code className="text-[#999]">MOODWAVE_NO_AUTO_UPDATE=1</code>.
+                </p>
+              </div>
+              <a href="/troubleshooting" className="group border border-white/[0.07] rounded-xl bg-white/[0.01] hover:bg-white/[0.03] p-5 md:p-6 transition-colors">
+                <h3 className="font-mono text-sm font-semibold text-white mb-2">Troubleshooting →</h3>
+                <p className="text-xs text-[#666] leading-relaxed">Songs that won&apos;t play, no sound, updates, security prompts and display issues.</p>
+              </a>
             </div>
           </FadeIn>
 

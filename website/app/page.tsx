@@ -2,6 +2,8 @@ import Nav from "../components/Nav";
 import Hero from "../components/Hero";
 import WhySection from "../components/WhySection";
 import HowItWorks from "../components/HowItWorks";
+import PlayerSection from "../components/PlayerSection";
+import AsciiGallery from "../components/AsciiGallery";
 import TerminalShowcase from "../components/TerminalShowcase";
 import Features from "../components/Features";
 import Architecture from "../components/Architecture";
@@ -20,14 +22,14 @@ async function getLatestVersion() {
         "User-Agent": "Moodwave-Website-Builder"
       }
     });
-    if (!res.ok) return "v2.0.0";
+    if (!res.ok) return "v2.1.0";
     const tags = await res.json();
     if (tags && tags.length > 0) {
-      return tags[0].name || "v2.0.0";
+      return tags[0].name || "v2.1.0";
     }
-    return "v2.0.0";
+    return "v2.1.0";
   } catch (e) {
-    return "v2.0.0";
+    return "v2.1.0";
   }
 }
 
@@ -39,8 +41,10 @@ export default async function Home() {
       <FAQJsonLd />
       <Nav version={version} />
       <Hero version={version} />
+      <PlayerSection />
       <WhySection />
       <HowItWorks />
+      <AsciiGallery limit={5} />
       <TerminalShowcase />
       <Features />
       <Architecture />

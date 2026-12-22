@@ -1,6 +1,8 @@
 package tui
 
 import (
+	"time"
+
 	"github.com/moodwave/moodwave/internal/playback"
 	"github.com/moodwave/moodwave/internal/recommender"
 	"github.com/moodwave/moodwave/internal/updater"
@@ -51,6 +53,8 @@ type ResolveResultMsg struct {
 
 // PlaybackStartedMsg is sent when audio playback begins.
 type PlaybackStartedMsg struct {
+	// Offset is where in the track playback began (non-zero after a seek).
+	Offset time.Duration
 	Controller *playback.Controller
 	Backend    string
 }

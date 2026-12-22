@@ -4,15 +4,9 @@ import { useState } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import SplitText from "./ui/SplitText";
 import FadeIn from "./ui/FadeIn";
+import { FAQS } from "../lib/faq";
 
-const faqs = [
-  { q: "Is the CLI heavy? Will it slow down my machine?", a: "No. Moodwave is a single compiled Go binary of ~8 MB. It has zero background processes and only runs when you invoke it. It uses your system's native audio player (mpv, ffplay) and does not transcode or cache audio locally." },
-  { q: "Does it store music files locally?", a: "No. Moodwave streams audio from the internet. Nothing is cached or stored beyond your configuration file and a small track metadata index used for recommendations." },
-  { q: "Does it work on Windows?", a: "Yes. Windows is a first-class target. The installer (install.ps1) places the binary in a local AppData path and adds it to PATH. Playback uses Windows PowerShell's built-in Media.SoundPlayer or ffplay if installed." },
-  { q: "What music sources does it use?", a: "Three primary sources: YouTube (via yt-dlp for stream extraction), Jamendo (Creative Commons licensed music with a public API), and Radio Browser (30,000+ community-curated internet radio stations)." },
-  { q: "Is a YouTube or music API key required?", a: "No API keys are needed. Moodwave uses yt-dlp (auto-downloaded on first run), Jamendo's public client ID, and Radio Browser's open REST API." },
-  { q: "Is the website the product?", a: "No. This page is purely promotional. The product is entirely in your terminal. Installing the CLI is the only thing this page is here to help you do." },
-];
+const faqs = FAQS;
 
 function FAQItem({ q, a, index }: { q: string; a: string; index: number }) {
   const [open, setOpen] = useState(false);

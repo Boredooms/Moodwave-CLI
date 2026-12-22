@@ -1,3 +1,5 @@
+import { FAQS } from "../lib/faq";
+
 export function GlobalJsonLd() {
   const baseUrl = "https://www.moodwave-cli.xyz";
 
@@ -41,7 +43,7 @@ export function GlobalJsonLd() {
     operatingSystem: "Windows, macOS, Linux",
     applicationCategory: "DeveloperApplication",
     applicationSubCategory: "Terminal Music Player & Workspace Productivity",
-    softwareVersion: "v2.0.0",
+    softwareVersion: "v2.1.0",
     offers: {
       "@type": "Offer",
       price: "0",
@@ -49,19 +51,23 @@ export function GlobalJsonLd() {
       availability: "https://schema.org/InStock",
     },
     downloadUrl: "https://github.com/Boredooms/Moodwave-CLI/releases",
-    softwareRequirements: "Zero external dependencies (native Go binary)",
-    fileSize: "8.2MB",
+    softwareRequirements: "None — single native binary; ffplay and yt-dlp are downloaded automatically if missing",
+    fileSize: "10MB",
+    license: "https://opensource.org/licenses/MIT",
+    isAccessibleForFree: true,
+    screenshot: `${baseUrl}/screenshots/player-photo.svg`,
+    releaseNotes: `${baseUrl}/changelog`,
     author: {
       "@id": `${baseUrl}/#organization`,
     },
     featureList: [
-      "Heuristic codebase mood analysis across 10 developer states",
-      "Multi-source streaming from YouTube, Jamendo, and 30,000+ Internet Radio stations",
-      "20+ real-time terminal visualizers including Fire, Matrix, Plasma, and Aurora",
-      "7 switchable ANSI color themes with live TUI preview",
-      "Personal curated playlist management with FIFO priority",
-      "In-app binary self-updater directly from terminal home screen",
-      "Zero-dependency cross-platform support for Windows, macOS, and Linux",
+      "Codebase mood analysis across 10 developer moods",
+      "Full-terminal album art and 17 animated scenes",
+      "Six drawing styles: Photo, Dots, Braille, CRT, ASCII, Duotone",
+      "Streaming from YouTube, Jamendo and Radio Browser with no API keys",
+      "Seven themes, mouse control and seeking",
+      "Automatic, checksum-verified self-updates and yt-dlp refresh",
+      "Native binaries for Windows, macOS and Linux",
     ],
   };
 
@@ -108,9 +114,23 @@ export function GlobalJsonLd() {
       {
         "@type": "SiteNavigationElement",
         position: 6,
-        name: "Launch Waitlist",
-        description: "Official launch countdown and early access waitlist.",
-        url: `${baseUrl}/launch`,
+        name: "Player",
+        description: "Full-terminal album art, 17 animated scenes, drawing styles and controls.",
+        url: `${baseUrl}/player`,
+      },
+      {
+        "@type": "SiteNavigationElement",
+        position: 7,
+        name: "Scenes",
+        description: "Gallery of the 17 animated ASCII scenes and the mood each one plays for.",
+        url: `${baseUrl}/scenes`,
+      },
+      {
+        "@type": "SiteNavigationElement",
+        position: 8,
+        name: "Troubleshooting",
+        description: "Fixes for songs that will not play, missing audio and update problems.",
+        url: `${baseUrl}/troubleshooting`,
       },
     ],
   };
@@ -141,58 +161,12 @@ export function FAQJsonLd() {
   const faqSchema = {
     "@context": "https://schema.org",
     "@type": "FAQPage",
-    mainEntity: [
-      {
-        "@type": "Question",
-        name: "Is the CLI heavy? Will it slow down my machine?",
-        acceptedAnswer: {
-          "@type": "Answer",
-          text: "No. Moodwave is a single compiled Go binary of ~8 MB. It has zero background processes and only runs when you invoke it. It uses your system's native audio player (mpv, ffplay) and does not transcode or cache audio locally.",
-        },
-      },
-      {
-        "@type": "Question",
-        name: "Does it store music files locally?",
-        acceptedAnswer: {
-          "@type": "Answer",
-          text: "No. Moodwave streams audio from the internet. Nothing is cached or stored beyond your configuration file and a small track metadata index used for recommendations.",
-        },
-      },
-      {
-        "@type": "Question",
-        name: "Does it work on Windows?",
-        acceptedAnswer: {
-          "@type": "Answer",
-          text: "Yes. Windows is a first-class target. The installer (install.ps1) places the binary in a local AppData path and adds it to PATH. Playback uses Windows PowerShell's built-in Media.SoundPlayer or ffplay if installed.",
-        },
-      },
-      {
-        "@type": "Question",
-        name: "What music sources does it use?",
-        acceptedAnswer: {
-          "@type": "Answer",
-          text: "Three primary sources: YouTube (via yt-dlp for stream extraction), Jamendo (Creative Commons licensed music with a public API), and Radio Browser (30,000+ community-curated internet radio stations).",
-        },
-      },
-      {
-        "@type": "Question",
-        name: "Is a YouTube or music API key required?",
-        acceptedAnswer: {
-          "@type": "Answer",
-          text: "No API keys are needed. Moodwave uses yt-dlp (auto-downloaded on first run), Jamendo's public client ID, and Radio Browser's open REST API.",
-        },
-      },
-      {
-        "@type": "Question",
-        name: "Is the website the product?",
-        acceptedAnswer: {
-          "@type": "Answer",
-          text: "No. This page is purely promotional. The product is entirely in your terminal. Installing the CLI is the only thing this page is here to help you do.",
-        },
-      },
-    ],
+    mainEntity: FAQS.map((f) => ({
+      "@type": "Question",
+      name: f.q,
+      acceptedAnswer: { "@type": "Answer", text: f.a },
+    })),
   };
-
   return (
     <script
       type="application/ld+json"
